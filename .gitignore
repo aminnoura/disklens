@@ -1,0 +1,5 @@
+.build/
+.swiftpm/
+DiskLens.app/
+*.xcodeproj
+.DS_Store

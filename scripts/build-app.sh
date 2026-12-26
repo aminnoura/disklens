@@ -1,11 +1,18 @@
 #!/bin/zsh
-# Builds DiskLens.app in the project root.
+# Builds DiskLens.app in the project root, for this Mac.
+# release.sh sets APP, UNIVERSAL and SIGN_IDENTITY to build the version people download.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-swift build -c release
-BIN="$(swift build -c release --show-bin-path)/DiskLens"
-APP="DiskLens.app"
+APP="${APP:-DiskLens.app}"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+FLAGS=(-c release)
+if [[ -n "${UNIVERSAL:-}" ]]; then
+  FLAGS+=(--arch arm64 --arch x86_64 --scratch-path .build/universal)
+fi
+
+swift build "${FLAGS[@]}"
+BIN="$(swift build "${FLAGS[@]}" --show-bin-path)/DiskLens"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -31,7 +38,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <dict>
   <key>CFBundleName</key><string>DiskLens</string>
   <key>CFBundleDisplayName</key><string>DiskLens</string>
-  <key>CFBundleIdentifier</key><string>local.disklens.app</string>
+  <key>CFBundleIdentifier</key><string>com.aminnoura.disklens</string>
   <key>CFBundleExecutable</key><string>DiskLens</string>
   <key>CFBundleIconFile</key><string>DiskLens</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -45,5 +52,10 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  codesign --force --sign - "$APP"
+else
+  strip -x "$APP/Contents/MacOS/DiskLens"
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
+fi
 echo "Built $(pwd)/$APP"

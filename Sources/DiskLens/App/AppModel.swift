@@ -41,7 +41,7 @@ final class AppModel {
     // MARK: Settings (persisted)
 
     @ObservationIgnored private let ud = UserDefaults.standard
-    private static let log = Logger(subsystem: "local.disklens.app", category: "scan")
+    private static let log = Logger(subsystem: "com.aminnoura.disklens", category: "scan")
 
     var binaryUnits: Bool { didSet { ud.set(binaryUnits, forKey: "binaryUnits") } }
     var logicalSizes: Bool { didSet { ud.set(logicalSizes, forKey: "logicalSizes") } }

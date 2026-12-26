@@ -3,3 +3,4 @@
 DiskLens.app/
 *.xcodeproj
 .DS_Store
+dist/

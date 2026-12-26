@@ -37,7 +37,7 @@ public enum DuplicateFinder {
                 for f in same {
                     if size <= 128 * 1024 {
                         byFull["q", default: []].append(f) // the quick hash already covered the whole file
-                    } else if let h = fullHash(f.path, isCancelled: isCancelled) {
+                    } else if let h = fullHash(f.path, size: size, isCancelled: isCancelled) {
                         byFull[h, default: []].append(f)
                     }
                 }
@@ -50,32 +50,48 @@ public enum DuplicateFinder {
         return groups.sorted { $0.wasted > $1.wasted }
     }
 
+    /// Hashes the first and last 64 KB. Returns nil unless every expected byte was read.
     static func quickHash(_ path: String, size: Int64) -> String? {
         guard let h = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? h.close() }
         var hasher = SHA256()
         let chunk = 64 * 1024
-        guard let head = try? h.read(upToCount: chunk) else { return nil }
+        guard let head = try? h.read(upToCount: chunk), head.count == min(Int(size), chunk) else { return nil }
         hasher.update(data: head)
         if size > Int64(chunk * 2) {
-            try? h.seek(toOffset: UInt64(size) - UInt64(chunk))
-            if let tail = try? h.read(upToCount: chunk) { hasher.update(data: tail) }
-        } else if let rest = try? h.readToEnd() {
+            guard (try? h.seek(toOffset: UInt64(size) - UInt64(chunk))) != nil,
+                  let tail = try? h.readToEnd(), tail.count == chunk else { return nil }
+            hasher.update(data: tail)
+        } else if size > Int64(chunk) {
+            guard let rest = try? h.readToEnd(), rest.count == Int(size) - chunk else { return nil }
             hasher.update(data: rest)
         }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return hex(hasher)
     }
 
-    static func fullHash(_ path: String, isCancelled: () -> Bool) -> String? {
+    static func fullHash(_ path: String, size: Int64, isCancelled: () -> Bool) -> String? {
         guard let h = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? h.close() }
+        return fullHash(size: size, isCancelled: isCancelled) { try h.read(upToCount: 4 * 1024 * 1024) }
+    }
+
+    /// A failed read is not the end of the file: hashing only the part before it could make
+    /// two different files look identical. Returns nil unless exactly `size` bytes were read.
+    static func fullHash(size: Int64, isCancelled: () -> Bool, read: () throws -> Data?) -> String? {
         var hasher = SHA256()
+        var total: Int64 = 0
         while true {
             if isCancelled() { return nil }
-            let data: Data? = autoreleasepool { try? h.read(upToCount: 4 * 1024 * 1024) }
-            guard let data, !data.isEmpty else { break }
+            let result = autoreleasepool { Result { try read() } }
+            guard case .success(let chunk) = result else { return nil }
+            guard let data = chunk, !data.isEmpty else { break }
             hasher.update(data: data)
+            total += Int64(data.count)
         }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return total == size ? hex(hasher) : nil
+    }
+
+    private static func hex(_ hasher: SHA256) -> String {
+        hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }

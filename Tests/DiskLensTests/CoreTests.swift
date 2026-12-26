@@ -88,6 +88,34 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(Set(groups[0].files.map(\.name)), ["trip.mp4", "copy-of-trip.mp4"])
     }
 
+    func testFailedReadIsNotTreatedAsEndOfFile() {
+        struct ReadError: Error {}
+        func hash(_ chunks: [Data?], size: Int64) -> String? {
+            var it = chunks.makeIterator()
+            return DuplicateFinder.fullHash(size: size, isCancelled: { false }) {
+                guard let next = it.next() else { return nil } // end of file
+                guard let data = next else { throw ReadError() }
+                return data
+            }
+        }
+        let a = Data(repeating: 1, count: 100), b = Data(repeating: 2, count: 100)
+        XCTAssertNotNil(hash([a, b], size: 200))
+        XCTAssertNotEqual(hash([a, b], size: 200), hash([a, a], size: 200))
+        XCTAssertNil(hash([a, nil], size: 200), "read error partway through")
+        XCTAssertNil(hash([a], size: 200), "file shorter than when it was scanned")
+    }
+
+    func testFilesChangedSinceScanAreNotDuplicates() throws {
+        let index = ScanIndex(root: scan().root)
+        for name in ["Movies/trip.mp4", "Docs/copy-of-trip.mp4"] {
+            let h = try FileHandle(forWritingTo: root.appendingPathComponent(name))
+            try h.truncate(atOffset: 1_000_000)
+            try h.close()
+        }
+        let groups = DuplicateFinder.find(in: index.items, minSize: 1, progress: { _, _ in }, isCancelled: { false })
+        XCTAssertTrue(groups.isEmpty)
+    }
+
     func testRemoveKeepsTotalsConsistent() {
         let r = scan()
         let movies = r.root.descendant(atPath: root.path + "/Movies")!

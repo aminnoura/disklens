@@ -1,0 +1,55 @@
+# DiskLens
+
+A native macOS app that shows what is using your disk space and helps you clear it.
+
+## Install
+
+1. Download the zip from the [latest release](https://github.com/aminnoura/disklens/releases/latest).
+2. Unzip it and move **DiskLens** to your Applications folder.
+3. Open it and start a scan.
+
+Requires macOS 14 or later, on Apple Silicon or Intel. Releases are signed and notarized by Apple.
+
+## Features
+
+- **Explore** a disk or folder as a sunburst, treemap or list
+- **Largest files and folders**, plus large files you haven't used in a long time
+- **Categories** such as videos, apps and developer files
+- **Duplicates**, compared by content (SHA-256), not by name
+- **Cleanup suggestions** for caches, build folders, old downloads, simulators and more, each labelled by risk
+- **Empty folders**
+- Export of file lists to CSV
+
+## Full Disk Access
+
+DiskLens works without it, but macOS then hides some folders, such as Mail, Messages and Safari data. Their space still shows up, as "System & unreadable".
+
+To include them, turn on DiskLens in **System Settings → Privacy & Security → Full Disk Access**, then reopen the app.
+
+## Privacy
+
+DiskLens makes no network connections. Scan results are saved only on your Mac, in `~/Library/Application Support/DiskLens`.
+
+## Deleting files
+
+- Nothing is removed until you confirm it.
+- Files go to the Trash by default, and you can undo the last move.
+- Permanent deletion is a separate choice with a second confirmation.
+- Key system folders, and main folders such as Documents and Library, can't be removed.
+
+Suggestions are only suggestions, even those marked safe. Check the list before you confirm, and keep a backup.
+
+## Build from source
+
+Needs a recent version of Xcode with Swift 6 or later.
+
+```sh
+swift test               # run the tests
+scripts/build-app.sh     # build DiskLens.app for this Mac
+```
+
+`scripts/release.sh` builds the signed and notarized universal version. It needs a Developer ID certificate; see the comments in the script.
+
+## Licence
+
+[MIT](LICENSE)

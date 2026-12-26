@@ -7,26 +7,35 @@ public struct APFSVolumeUsage: Identifiable, Sendable, Hashable {
     public let name: String
     public let roles: [String]
     public let consumed: Int64
+    /// The scan already covers this volume, so its files are counted under their categories.
+    public let isScanned: Bool
 
     public var roleTitle: String { roles.first ?? "Volume" }
-    /// The System and Data volumes are what a scan of "/" walks.
-    public var isScannedThroughRoot: Bool { roles.contains("System") || roles.contains("Data") }
 }
 
 public enum APFSInfo {
-    /// Volumes sharing the container that holds `path`.
+    /// Volumes sharing the container that holds `path`, the root of a scanned volume.
     public static func containerVolumes(for path: String) -> [APFSVolumeUsage] {
         guard let info = plist(["info", "-plist", path]),
-              let container = info["APFSContainerReference"] as? String,
-              let list = plist(["apfs", "list", "-plist"]),
+              let list = plist(["apfs", "list", "-plist"]) else { return [] }
+        return volumes(info: info, list: list, isStartupDisk: path == "/")
+    }
+
+    static func volumes(info: [String: Any], list: [String: Any], isStartupDisk: Bool) -> [APFSVolumeUsage] {
+        guard let container = info["APFSContainerReference"] as? String,
               let containers = list["Containers"] as? [[String: Any]],
               let c = containers.first(where: { ($0["ContainerReference"] as? String) == container }),
               let vols = c["Volumes"] as? [[String: Any]] else { return [] }
+        let scannedDevice = info["DeviceIdentifier"] as? String
         return vols.compactMap { v in
             guard let dev = v["DeviceIdentifier"] as? String else { return nil }
+            let roles = v["Roles"] as? [String] ?? []
+            // A scan of "/" walks the System and Data volumes. Any other scan walks one volume.
+            let isScanned = isStartupDisk ? roles.contains("System") || roles.contains("Data") : dev == scannedDevice
             return APFSVolumeUsage(device: dev, name: v["Name"] as? String ?? dev,
-                                   roles: v["Roles"] as? [String] ?? [],
-                                   consumed: (v["CapacityInUse"] as? NSNumber)?.int64Value ?? 0)
+                                   roles: roles,
+                                   consumed: (v["CapacityInUse"] as? NSNumber)?.int64Value ?? 0,
+                                   isScanned: isScanned)
         }
     }
 

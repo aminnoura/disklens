@@ -57,11 +57,11 @@ struct OverviewView: View {
         guard let v = volume else { return out }
         var rest = max(0, v.used - scanned)
         if model.scanIsWholeVolume {
-            // Volumes a scan of "/" can't see (Preboot, Recovery, VM swap…), measured by diskutil.
-            let others = model.containerVolumes.filter { !$0.isScannedThroughRoot }
+            // Volumes that share the disk but aren't part of the scan (Preboot, Recovery, VM swap…), measured by diskutil.
+            let others = model.containerVolumes.filter { !$0.isScanned }
             let otherBytes = min(rest, others.reduce(Int64(0)) { $0 + $1.consumed })
             if otherBytes > 0 {
-                out.append(CapacitySegment(id: "volumes", title: "Preboot, Recovery & VM volumes", bytes: otherBytes, color: Color(hex: 0x484A55),
+                out.append(CapacitySegment(id: "volumes", title: result.rootPath == "/" ? "Preboot, Recovery & VM volumes" : "Other volumes on this disk", bytes: otherBytes, color: Color(hex: 0x484A55),
                                            note: others.map { "\($0.name): \(model.bytes($0.consumed))" }.joined(separator: "\n")))
                 rest -= otherBytes
             }

@@ -331,8 +331,10 @@ final class AppModel {
 
     func refreshContainer() {
         let path = scanRoot
+        containerVolumes = [] // may belong to the previously scanned disk
         Task {
-            containerVolumes = await Task.detached(priority: .utility) { APFSInfo.containerVolumes(for: path) }.value
+            let volumes = await Task.detached(priority: .utility) { APFSInfo.containerVolumes(for: path) }.value
+            if path == scanRoot { containerVolumes = volumes }
         }
     }
 

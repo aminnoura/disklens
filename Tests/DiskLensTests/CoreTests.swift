@@ -263,6 +263,24 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(ScanMeter.fraction(measured: 200, used: 100), 0.99)
     }
 
+    func testScannedVolumeIsNotCountedAsAnotherVolume() {
+        func volume(_ device: String, _ roles: [String]) -> [String: Any] {
+            ["DeviceIdentifier": device, "Name": device, "Roles": roles, "CapacityInUse": 100]
+        }
+        let list: [String: Any] = ["Containers": [
+            ["ContainerReference": "disk3", "Volumes": [volume("disk3s1", ["System"]), volume("disk3s2", ["Preboot"]), volume("disk3s5", ["Data"])]],
+            ["ContainerReference": "disk9", "Volumes": [volume("disk9s1", []), volume("disk9s2", []), volume("disk9s3", ["Data"])]],
+        ]]
+        func others(_ container: String, _ device: String, startup: Bool) -> [String] {
+            APFSInfo.volumes(info: ["APFSContainerReference": container, "DeviceIdentifier": device], list: list, isStartupDisk: startup)
+                .filter { !$0.isScanned }.map(\.device)
+        }
+        // "/" is a snapshot (disk3s1s1) that covers the System and Data volumes.
+        XCTAssertEqual(others("disk3", "disk3s1s1", startup: true), ["disk3s2"])
+        // Another disk: only the scanned volume is covered, whatever roles the others have.
+        XCTAssertEqual(others("disk9", "disk9s1", startup: false), ["disk9s2", "disk9s3"])
+    }
+
     func testFormatting() {
         XCTAssertEqual(ByteFormat.string(1_500_000_000, binary: false), "1.50 GB")
         XCTAssertEqual(ByteFormat.string(1_073_741_824, binary: true), "1.00 GiB")

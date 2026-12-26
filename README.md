@@ -2,6 +2,8 @@
 
 A native macOS app that shows what is using your disk space and helps you clear it.
 
+![A sunburst chart of a disk, with folders as rings and the largest items labelled](docs/sunburst.png)
+
 ## Install
 
 1. Download the zip from the [latest release](https://github.com/aminnoura/disklens/releases/latest).
@@ -19,6 +21,14 @@ Requires macOS 14 or later, on Apple Silicon or Intel. Releases are signed and n
 - **Cleanup suggestions** for caches, build folders, old downloads, simulators and more, each labelled by risk
 - **Empty folders**
 - Export of file lists to CSV
+
+**Treemap:** every file and folder drawn by size
+
+![A treemap of the same disk, with larger files shown as larger boxes](docs/treemap.png)
+
+**Cleanup suggestions:** labelled by how safe they are to remove
+
+![A list of cleanup suggestions, each marked "Safe to remove" or "Review first"](docs/cleanup.png)
 
 ## Full Disk Access
 

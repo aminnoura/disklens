@@ -1,4 +1,5 @@
 import SwiftUI
+import os
 import DiskLensCore
 
 enum SidebarItem: Hashable {
@@ -40,6 +41,7 @@ final class AppModel {
     // MARK: Settings (persisted)
 
     @ObservationIgnored private let ud = UserDefaults.standard
+    private static let log = Logger(subsystem: "local.disklens.app", category: "scan")
 
     var binaryUnits: Bool { didSet { ud.set(binaryUnits, forKey: "binaryUnits") } }
     var logicalSizes: Bool { didSet { ud.set(logicalSizes, forKey: "logicalSizes") } }
@@ -71,6 +73,11 @@ final class AppModel {
     var isScanning = false
     var progress = ScanProgress.Snapshot()
     var scanStarted = Date()
+    var scanMeter = ScanMeter()
+    /// Used bytes on the volume being scanned; nil when only a folder is scanned.
+    var scanUsedBytes: Int64?
+    var isStopping = false
+    var isPartial: Bool { result?.root.isIncomplete ?? false }
     var hasFullDiskAccess = false
     var busyMessage: String?
     /// Bumped whenever the tree changes, so views recompute.
@@ -135,7 +142,8 @@ final class AppModel {
 
     func bytes(_ b: Int64) -> String { ByteFormat.string(b, binary: binaryUnits) }
     func size(_ n: FileNode) -> Int64 { n.size(logical: logicalSizes) }
-    func sizeText(_ n: FileNode) -> String { bytes(size(n)) }
+    /// Sizes of folders that weren't fully scanned are lower bounds.
+    func sizeText(_ n: FileNode) -> String { (n.isIncomplete ? "≥ " : "") + bytes(size(n)) }
     func bytes(_ a: Agg) -> Int64 { a.bytes(logical: logicalSizes) }
     var unitsLabel: String { binaryUnits ? "binary (1 GiB = 1,073,741,824 bytes)" : "decimal (1 GB = 1,000,000,000 bytes)" }
 
@@ -217,6 +225,9 @@ final class AppModel {
         let p = ScanProgress()
         activeProgress = p
         progress = .init()
+        scanMeter = ScanMeter()
+        scanUsedBytes = nil
+        isStopping = false
         isScanning = true
         scanStarted = Date()
         let s = DiskScanner(rootPath: scanRoot, threshold: Int64(thresholdKB) * 1024, progress: p)
@@ -224,31 +235,71 @@ final class AppModel {
         let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Scanning disk")
         Task {
             defer { ProcessInfo.processInfo.endActivity(activity) }
-            async let ticker: Void = tick(p)
+            startTicker(p)
+            loadUsedBytes(for: s.rootPath)
             let (r, idx) = await Task.detached(priority: .userInitiated) { () -> (ScanResult, ScanIndex?) in
                 let r = await s.scan()
-                if r.wasCancelled { return (r, nil) }
+                // Stopped before anything was read: nothing to show.
+                if r.root.isIncomplete && r.root.children.isEmpty { return (r, nil) }
                 return (r, ScanIndex(root: r.root))
             }.value
             isScanning = false
-            _ = await ticker
-            guard let idx, !r.wasCancelled else {
-                toast = Toast(text: "Scan stopped. Showing the previous results.")
+            isStopping = false
+            let partial = r.root.isIncomplete
+            // A complete scan of the same place is worth more than a partial one.
+            let hasBetter = partial && result?.rootPath == r.rootPath && !isPartial
+            guard let idx, !hasBetter else {
+                if let result { scanRoot = result.rootPath }
+                toast = Toast(text: result == nil ? "Scan stopped before anything was read." : "Scan stopped. Showing the previous results.")
                 return
             }
-            adopt(r, index: idx, scanner: s, fromCache: false)
-            Task.detached(priority: .background) { try? ScanCache.save(r) }
+            // A cancelled scanner can't rescan folders; a new one is made when needed.
+            adopt(r, index: idx, scanner: r.wasCancelled ? nil : s, fromCache: false)
+            if partial {
+                toast = Toast(text: "Scan stopped. Showing the \(r.stats.fileCount.formatted()) files scanned so far.")
+            } else {
+                Task.detached(priority: .background) { try? ScanCache.save(r) }
+            }
         }
     }
 
-    private func tick(_ p: ScanProgress) async {
-        while isScanning {
-            progress = p.snapshot()
-            try? await Task.sleep(for: .milliseconds(100))
+    /// Refreshes the numbers on screen. A plain timer, so nothing the scan does can hold it up.
+    private func startTicker(_ p: ScanProgress) {
+        var lastMeter = 0.0, lastLog = 0.0
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, self.isScanning, self.activeProgress === p else { timer.invalidate(); return }
+                self.progress = p.snapshot()
+                let now = ProcessInfo.processInfo.systemUptime
+                if now - lastMeter >= 1 {
+                    lastMeter = now
+                    self.scanMeter.update(items: self.progress.files + self.progress.dirs, at: now)
+                }
+                if now - lastLog >= 10 {
+                    lastLog = now
+                    let s = self.progress
+                    Self.log.notice("scan: \(s.files) files, \(s.dirs) folders, \(s.bytes) bytes of \(self.scanUsedBytes ?? 0), \(Int(self.scanMeter.rate)) items/s")
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    /// Progress can only be estimated when a whole volume is scanned.
+    private func loadUsedBytes(for root: String) {
+        let token = activeProgress
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let v = VolumeInfo.containing(root), root == v.path || (root == "/" && v.isRoot) else { return }
+            let used = v.used
+            DispatchQueue.main.async {
+                guard self.isScanning, self.activeProgress === token else { return }
+                self.scanUsedBytes = used
+            }
         }
     }
 
     func cancelScan() {
+        isStopping = true
         activeProgress?.cancel()
     }
 
@@ -324,7 +375,8 @@ final class AppModel {
     }
 
     private func saveCache() {
-        guard let result, let data = try? ScanCache.encode(result) else { return }
+        // Never replace a complete saved scan with a partial one.
+        guard let result, !result.root.isIncomplete, let data = try? ScanCache.encode(result) else { return }
         let url = ScanCache.fileURL(for: result.rootPath)
         Task.detached(priority: .background) {
             try? FileManager.default.createDirectory(at: ScanCache.directory, withIntermediateDirectories: true)

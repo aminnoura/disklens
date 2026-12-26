@@ -14,6 +14,10 @@ public final class ScanProgress: @unchecked Sendable {
     private let lock = NSLock()
     private var snap = Snapshot()
     private var cancelled = false
+    /// Test hook, called after each folder is read.
+    var onRecord: ((String) -> Void)?
+    /// Test hook: seconds each folder read blocks its thread, to imitate a slow disk.
+    var readDelay: TimeInterval = 0
 
     public init() {}
 
@@ -21,10 +25,12 @@ public final class ScanProgress: @unchecked Sendable {
     public func cancel() { lock.lock(); cancelled = true; lock.unlock() }
     public func snapshot() -> Snapshot { lock.lock(); defer { lock.unlock() }; return snap }
 
-    func record(files: Int, bytes: Int64, path: String) {
+    /// `finished` is false while a large folder is still being listed.
+    func record(files: Int, bytes: Int64, path: String, finished: Bool = true) {
         lock.lock()
-        snap.files += files; snap.dirs += 1; snap.bytes += bytes; snap.currentPath = path
+        snap.files += files; snap.dirs += finished ? 1 : 0; snap.bytes += bytes; snap.currentPath = path
         lock.unlock()
+        if finished { onRecord?(path) }
     }
 }
 
@@ -234,6 +240,53 @@ public final class DiskScanner: @unchecked Sendable {
         threshold <= 0 || size >= threshold || logical >= threshold
     }
 
+    private enum Listing: @unchecked Sendable {
+        /// `files` and `bytes` were already reported to `progress`.
+        case entries([(String, stat?)], files: Int, bytes: Int64)
+        case unreadable, cancelled
+    }
+
+    /// Disk reads block, so they get their own threads. On Swift's shared thread pool,
+    /// a slow disk would block every thread and freeze the rest of the app.
+    private let readQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "DiskLens.read"
+        q.maxConcurrentOperationCount = max(2, ProcessInfo.processInfo.activeProcessorCount)
+        q.qualityOfService = .userInitiated
+        return q
+    }()
+
+    private func list(_ path: String) async -> Listing {
+        await withCheckedContinuation { c in
+            readQueue.addOperation { [progress] in
+                c.resume(returning: Self.listNow(path, progress: progress))
+            }
+        }
+    }
+
+    private static func listNow(_ path: String, progress: ScanProgress) -> Listing {
+        if progress.isCancelled { return .cancelled }
+        if progress.readDelay > 0 { Thread.sleep(forTimeInterval: progress.readDelay) }
+        let fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { return .unreadable }
+        var entries: [(String, stat?)] = []
+        var files = 0, reportedFiles = 0
+        var bytes: Int64 = 0, reportedBytes: Int64 = 0
+        DirectoryReader.read(fd: fd, body: { name, info in
+            entries.append((name, info))
+            if let st = info, st.st_mode & S_IFMT != S_IFDIR, st.st_nlink <= 1 {
+                files += 1
+                bytes += Int64(st.st_blocks) * 512
+            }
+        }, batch: {
+            // Keeps the numbers moving while a very large folder is being listed.
+            progress.record(files: files - reportedFiles, bytes: bytes - reportedBytes, path: path, finished: false)
+            reportedFiles = files
+            reportedBytes = bytes
+        })
+        return .entries(entries, files: reportedFiles, bytes: reportedBytes)
+    }
+
     private func scanDir(_ path: String, name: String, st dirStat: stat, depth: Int, ctx: DirContext,
                          isPackage: Bool, outermostPackage: Bool, category: FileCategory,
                          stats: ScanStats) async -> FileNode {
@@ -245,35 +298,32 @@ public final class DiskScanner: @unchecked Sendable {
         if !inPackage { stats.addBytes(category, size: ownBlocks, logical: 0) }
         stats.dirCount += 1
 
-        if progress.isCancelled { return node }
-
-        guard let dir = opendir(path) else {
+        let entriesRead: [(String, stat?)]
+        var reportedFiles = 0
+        var reportedBytes: Int64 = 0
+        switch await list(path) {
+        case .cancelled:
+            node.isIncomplete = true
+            return node
+        case .unreadable:
             stats.inaccessibleCount += 1
             if stats.inaccessible.count < 1000 { stats.inaccessible.append(path) }
             return node
+        case .entries(let e, let files, let bytes):
+            entriesRead = e
+            reportedFiles = files
+            reportedBytes = bytes
         }
-        let fd = dirfd(dir)
         var subdirs: [(String, stat)] = []
         var entries = 0
         var onlyDSStore = true
         var directFiles = 0
         var directBytes: Int64 = ownBlocks
 
-        while let ent = readdir(dir) {
-            var cst = stat()
-            let (childName, ok): (String, Bool) = withUnsafePointer(to: &ent.pointee.d_name) { tuple in
-                tuple.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { cname in
-                    if cname[0] == 46 /* . */ && (cname[1] == 0 || (cname[1] == 46 && cname[2] == 0)) {
-                        return ("", false)
-                    }
-                    let ok = fstatat(fd, cname, &cst, AT_SYMLINK_NOFOLLOW) == 0
-                    return (String(cString: cname), ok)
-                }
-            }
-            if childName.isEmpty { continue }
+        for (childName, info) in entriesRead {
             entries += 1
             if childName != ".DS_Store" { onlyDSStore = false }
-            guard ok else { continue }
+            guard let cst = info else { continue }
             let type = cst.st_mode & S_IFMT
             if type == S_IFDIR {
                 subdirs.append((childName, cst))
@@ -312,8 +362,7 @@ public final class DiskScanner: @unchecked Sendable {
                 node.smallCount += 1
             }
         }
-        closedir(dir)
-        progress.record(files: directFiles, bytes: directBytes, path: path)
+        progress.record(files: directFiles - reportedFiles, bytes: directBytes - reportedBytes, path: path)
 
         if (entries == 0 || onlyDSStore) && !inPackage && !isPackage && stats.emptyDirs.count < ScanStats.maxListed {
             stats.emptyDirs.append(path)
@@ -364,7 +413,9 @@ public final class DiskScanner: @unchecked Sendable {
             node.logicalSize += child.logicalSize
             node.fileCount += child.fileCount
             node.dirCount += child.dirCount + 1
-            if keep(child.size, child.logicalSize) {
+            if child.isIncomplete { node.isIncomplete = true }
+            // Unread folders stay visible whatever their size, so they can be rescanned.
+            if child.isIncomplete || keep(child.size, child.logicalSize) {
                 node.attach(child)
             } else {
                 node.smallSize += child.size

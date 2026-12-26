@@ -31,6 +31,9 @@ public final class FileNode: Identifiable, Hashable, @unchecked Sendable {
     /// Spotlight "last used" date (filled in for applications).
     public var lastUsed: Date = .distantPast
 
+    /// True when the scan was stopped before everything below was read, so sizes are lower bounds.
+    public internal(set) var isIncomplete = false
+
     public var children: [FileNode] = []
 
     private static let pathLock = NSRecursiveLock()
@@ -151,6 +154,11 @@ public final class FileNode: Identifiable, Hashable, @unchecked Sendable {
     /// Bytes of files directly inside this folder (not in retained subfolders).
     public var directSize: Int64 {
         size - children.reduce(0) { $0 + ($1.isFolder ? $1.size : 0) }
+    }
+
+    /// Recomputes `isIncomplete` for a folder that was itself fully listed.
+    func refreshIncomplete() {
+        isIncomplete = children.contains { $0.isIncomplete }
     }
 
     func sortChildrenBySize() {

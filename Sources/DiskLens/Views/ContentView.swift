@@ -40,6 +40,7 @@ struct ContentView: View {
     private var subtitle: String {
         guard let r = model.result else { return "" }
         let when = r.date.formatted(date: .abbreviated, time: .shortened)
+        if model.isPartial { return "Partial scan from \(when)" }
         return model.fromCache ? "Saved scan from \(when)" : "Scanned \(when)"
     }
 
@@ -169,6 +170,7 @@ struct MainToolbar: ToolbarContent {
 
             if model.isScanning {
                 Button { model.cancelScan() } label: { Label("Stop", systemImage: "stop.circle") }
+                    .disabled(model.isStopping)
             } else {
                 Button { model.startScan() } label: { Label("Scan", systemImage: "arrow.clockwise") }
                     .help("Scan \(model.scanRootName) again (⌘R)")
@@ -187,10 +189,20 @@ struct ScanProgressView: View {
         VStack(spacing: 14) {
             ProgressView().controlSize(.large)
             Text("Scanning \(model.scanRootName)").font(.title2.weight(.semibold))
+            if let used = model.scanUsedBytes, let f = ScanMeter.fraction(measured: p.bytes, used: used) {
+                VStack(spacing: 4) {
+                    ProgressView(value: f)
+                    Text("About \(Int(f * 100))% of \(model.bytes(used)) used")
+                        .font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: 400)
+                .help("Based on space measured. Folders full of small files take longer than their size suggests.")
+            }
             Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 6) {
                 GridRow { Text("Files").foregroundStyle(.secondary); Text(p.files.formatted()).monospacedDigit() }
                 GridRow { Text("Folders").foregroundStyle(.secondary); Text(p.dirs.formatted()).monospacedDigit() }
                 GridRow { Text("Measured").foregroundStyle(.secondary); Text(model.bytes(p.bytes)).monospacedDigit() }
+                GridRow { Text("Speed").foregroundStyle(.secondary); Text("\(Int(model.scanMeter.rate).formatted()) items/s").monospacedDigit() }
                 GridRow {
                     Text("Elapsed").foregroundStyle(.secondary)
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
@@ -205,8 +217,14 @@ struct ScanProgressView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: 480)
-            Button("Stop Scan") { model.cancelScan() }
+            if model.scanMeter.idle >= 10 {
+                Text("No new items for \(Int(model.scanMeter.idle)) s. DiskLens may be reading a very large folder, or the disk is slow to respond.")
+                    .font(.callout).foregroundStyle(.orange).multilineTextAlignment(.center)
+            }
+            Button(model.isStopping ? "Stopping…" : "Stop Scan") { model.cancelScan() }
                 .keyboardShortcut(.cancelAction)
+                .disabled(model.isStopping)
+                .help("Stop and show what was scanned so far")
         }
         .padding(28)
         .frame(width: 540)
@@ -333,7 +351,7 @@ struct TrashConfirmSheet: View {
                          ? "Permanently delete \(request.items.count) item\(request.items.count == 1 ? "" : "s") from the Trash?"
                          : "Move \(request.items.count) item\(request.items.count == 1 ? "" : "s") to the Trash?")
                         .font(.title3.weight(.semibold))
-                    Text("\(model.bytes(request.total)) · \(ByteFormat.exact(request.total))")
+                    Text("\(request.isIncomplete ? "At least " : "")\(model.bytes(request.total)) · \(ByteFormat.exact(request.total))")
                         .foregroundStyle(.secondary).monospacedDigit()
                 }
             }
@@ -346,10 +364,14 @@ struct TrashConfirmSheet: View {
                             .lineLimit(1).truncationMode(.head)
                     }
                     Spacer()
-                    Text(model.bytes(item.size)).monospacedDigit().foregroundStyle(.secondary)
+                    Text((item.isIncomplete ? "≥ " : "") + model.bytes(item.size)).monospacedDigit().foregroundStyle(.secondary)
                 }
             }
             .frame(minHeight: 160, maxHeight: 320)
+            if request.isIncomplete {
+                Label("Folders marked ≥ weren't fully scanned. They may hold more files than DiskLens shows.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(.orange)
+            }
             Text(request.permanentOnly
                  ? "This frees the space right away and can't be undone."
                  : "Items in the Trash still use space until you empty it. You can undo this right after.")
@@ -376,7 +398,7 @@ struct TrashConfirmSheet: View {
                             isPresented: $confirmPermanent) {
             Button("Delete Permanently", role: .destructive) { model.performTrash(request, permanently: true) }
         } message: {
-            Text("This frees \(model.bytes(request.total)) now and can't be undone.")
+            Text("This frees \(request.isIncomplete ? "at least " : "")\(model.bytes(request.total)) now and can't be undone.")
         }
     }
 }

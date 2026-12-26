@@ -22,6 +22,7 @@ struct OverviewView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if model.fromCache { cacheBanner }
+                if model.isPartial { partialBanner }
                 capacitySection
                 HStack(alignment: .top, spacing: 20) {
                     donutSection.frame(maxWidth: 380)
@@ -64,9 +65,9 @@ struct OverviewView: View {
                                            note: others.map { "\($0.name): \(model.bytes($0.consumed))" }.joined(separator: "\n")))
                 rest -= otherBytes
             }
-            out.append(CapacitySegment(id: "unaccounted", title: model.hasFullDiskAccess ? "Hidden system data" : "Protected or unreadable data",
+            out.append(CapacitySegment(id: "unaccounted", title: model.isPartial ? "Not scanned yet" : model.hasFullDiskAccess ? "Hidden system data" : "Protected or unreadable data",
                                        bytes: rest, color: Palette.unaccounted,
-                                       note: "Data macOS didn't let DiskLens read: \(result.stats.inaccessibleCount.formatted()) folders such as Photos, Mail, Messages and other apps' containers, plus Spotlight indexes, snapshots and system-only folders. Grant Full Disk Access and rescan to measure most of it."))
+                                       note: model.isPartial ? "The scan was stopped before reaching this data." : "Data macOS didn't let DiskLens read: \(result.stats.inaccessibleCount.formatted()) folders such as Photos, Mail, Messages and other apps' containers, plus Spotlight indexes, snapshots and system-only folders. Grant Full Disk Access and rescan to measure most of it."))
         } else {
             out.append(CapacitySegment(id: "rest", title: "Rest of the disk (not in this folder)", bytes: rest, color: Palette.unaccounted))
         }
@@ -89,6 +90,17 @@ struct OverviewView: View {
         }
         .padding(10)
         .background(Color.yellow.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var partialBanner: some View {
+        HStack {
+            Image(systemName: "exclamationmark.triangle")
+            Text("This scan was stopped early, so totals are too low. Folders marked ≥ weren't fully read; use Rescan on one to finish it. Partial results aren't saved.")
+            Spacer()
+            Button("Scan Again") { model.startScan(root: result.rootPath) }
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var capacitySection: some View {

@@ -9,6 +9,8 @@ struct TrashItem: Identifiable, Hashable {
     let node: FileNode?
     var id: String { url.path }
     var name: String { url.lastPathComponent }
+    /// The folder wasn't fully scanned, so `size` is a lower bound.
+    var isIncomplete: Bool { node?.isIncomplete ?? false }
 
     init(node: FileNode) { url = node.url; size = node.size; self.node = node }
     init(path: String, size: Int64 = 0) { url = URL(fileURLWithPath: path); self.size = size; node = nil }
@@ -20,6 +22,7 @@ struct TrashRequest: Identifiable {
     /// For items already in the Trash: the only option is deleting them.
     var permanentOnly = false
     var total: Int64 { items.reduce(0) { $0 + $1.size } }
+    var isIncomplete: Bool { items.contains(where: \.isIncomplete) }
 }
 
 enum FileActions {
@@ -78,7 +81,7 @@ enum FileActions {
         func d(_ x: Date) -> String { x == .distantPast ? "" : iso.string(from: x) }
         var lines = ["Name,Path,Kind,Extension,Size (bytes),Size,Logical size (bytes),Modified,Created,Last accessed"]
         for n in nodes {
-            lines.append([q(n.name), q(n.path), q(n.kindName), q(n.ext), "\(n.size)", q(ByteFormat.string(n.size, binary: binary)),
+            lines.append([q(n.name), q(n.path), q(n.kindName), q(n.ext), "\(n.size)", q((n.isIncomplete ? "≥ " : "") + ByteFormat.string(n.size, binary: binary)),
                           "\(n.logicalSize)", d(n.modified), d(n.created), d(n.accessed)].joined(separator: ","))
         }
         return lines.joined(separator: "\n")

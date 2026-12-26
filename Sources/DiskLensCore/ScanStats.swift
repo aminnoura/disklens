@@ -114,6 +114,7 @@ public final class ScanResult: @unchecked Sendable {
         while let n = a {
             n.size -= node.size; n.logicalSize -= node.logicalSize
             n.fileCount -= node.fileCount; n.dirCount -= dirDelta
+            n.refreshIncomplete()
             a = n.parent
         }
         let now = Date()
@@ -148,6 +149,7 @@ public final class ScanResult: @unchecked Sendable {
         while let n = a {
             n.size += new.size; n.logicalSize += new.logicalSize
             n.fileCount += new.fileCount; n.dirCount += new.dirCount + 1
+            n.refreshIncomplete()
             a = n.parent
         }
         stats.merge(newStats)

@@ -92,10 +92,12 @@ final class CoreTests: XCTestCase {
         let r = scan()
         let movies = r.root.descendant(atPath: root.path + "/Movies")!
         let before = r.root.size
+        // clip.mov is hard-linked in Docs and counted in whichever folder is read first.
+        let removed = movies.children.filter { $0.category == .videos }.count
         r.remove(movies)
         XCTAssertEqual(r.root.size, before - movies.size)
         XCTAssertEqual(r.stats.totalSize, r.root.size)
-        XCTAssertEqual(r.stats.category(.videos).count, 1)
+        XCTAssertEqual(r.stats.category(.videos).count, 3 - removed)
     }
 
     func testRescanSubtree() throws {
@@ -116,6 +118,121 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(back.stats.totalSize, r.stats.totalSize)
         XCTAssertEqual(ScanIndex(root: back.root).items.count, ScanIndex(root: r.root).items.count)
         XCTAssertEqual(back.root.descendant(atPath: root.path + "/Movies/trip.mp4")?.logicalSize, 3_000_000)
+    }
+
+    /// The bulk reader must report exactly what lstat does.
+    func testBulkReaderMatchesLookups() throws {
+        var paths = ["", "/Movies", "/Docs", "/proj", "/Empty"].map { root.path + $0 }
+        try FileManager.default.createSymbolicLink(atPath: root.path + "/link", withDestinationPath: "Movies/trip.mp4")
+        let many = root.path + "/many"
+        try FileManager.default.createDirectory(atPath: many, withIntermediateDirectories: true)
+        for i in 0..<3000 { try Data(count: i % 7).write(to: URL(fileURLWithPath: many + "/a rather long file name é \(i).txt")) }
+        paths += [many, "/", "/usr/bin", "/Applications", "/System/Applications", "/System/Library/CoreServices"]
+        if let extra = ProcessInfo.processInfo.environment["DISKLENS_COMPARE"] { paths += extra.split(separator: "\n").map(String.init) }
+        for path in paths {
+            func list(_ reader: (Int32, (String, stat?) -> Void) -> Void) -> [String: String] {
+                var out: [String: String] = [:]
+                let fd = open(path, O_RDONLY | O_DIRECTORY)
+                guard fd >= 0 else { XCTFail("can't open \(path)"); return out }
+                reader(fd) { name, st in
+                    XCTAssertNil(out[name], "listed twice")
+                    out[name] = st.map { "\($0.st_mode & S_IFMT) size=\($0.st_size) blocks=\($0.st_blocks) links=\($0.st_mode & S_IFMT == S_IFREG ? $0.st_nlink : 0) m=\($0.st_mtimespec.tv_sec) b=\($0.st_birthtimespec.tv_sec)" } ?? "unreadable"
+                }
+                return out
+            }
+            let bulk = list { DirectoryReader.read(fd: $0, body: $1, batch: {}) }
+            let single = list { DirectoryReader.readOneByOne(fd: $0, body: $1, batch: {}) }
+            XCTAssertEqual(bulk.count, single.count, path)
+            let diff = single.filter { bulk[$0.key] != $0.value }
+            XCTAssertTrue(diff.isEmpty, "\(path): \(diff.prefix(3).map { "\($0.key): \($0.value) vs \(bulk[$0.key] ?? "missing")" })")
+            print("COMPARED \(single.count) entries in \(path)")
+        }
+    }
+
+    /// A slow disk must not starve the rest of the app: the UI and async work keep running.
+    @MainActor
+    func testSlowDiskDoesNotStarveApp() async throws {
+        for a in 0..<30 { for b in 0..<20 {
+            try FileManager.default.createDirectory(atPath: root.path + "/slow/\(a)/\(b)", withIntermediateDirectories: true)
+        } }
+        let progress = ScanProgress()
+        progress.readDelay = 0.05
+        let scanner = DiskScanner(rootPath: root.path + "/slow", threshold: 0, progress: progress)
+        let scan = Task.detached(priority: .userInitiated) { await scanner.scan() }
+        let start = Date()
+        var continuationTicks = 0, sleepTicks = 0
+        let a = Task { @MainActor in
+            while Date().timeIntervalSince(start) < 2 {
+                await withCheckedContinuation { c in DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { c.resume() } }
+                continuationTicks += 1
+            }
+        }
+        let b = Task { @MainActor in
+            while Date().timeIntervalSince(start) < 2 {
+                try? await Task.sleep(for: .milliseconds(100))
+                sleepTicks += 1
+            }
+        }
+        await a.value; await b.value
+        let dirs = progress.snapshot().dirs
+        print("TICKS continuation=\(continuationTicks) sleep=\(sleepTicks) dirs=\(dirs) after \(Date().timeIntervalSince(start))s")
+        progress.cancel()
+        _ = await scan.value
+        XCTAssertGreaterThan(continuationTicks, 14)
+        XCTAssertGreaterThan(sleepTicks, 14)
+        XCTAssertGreaterThan(dirs, 50)
+    }
+
+    /// Stops right after the root folder is listed, so every subfolder is unread.
+    func partialScan() -> ScanResult {
+        let progress = ScanProgress()
+        progress.onRecord = { _ in progress.cancel() }
+        return DiskScanner(rootPath: root.path, threshold: 512 * 1024, progress: progress).scanSync()
+    }
+
+    func testStoppedScanKeepsPartialTree() {
+        let r = partialScan()
+        XCTAssertTrue(r.wasCancelled)
+        XCTAssertTrue(r.root.isIncomplete)
+        XCTAssertEqual(Set(r.root.children.map(\.name)), ["Movies", "Pictures", "Docs", "proj", "Tools.app", "Empty"],
+                       "unread folders must stay visible below the size threshold")
+        XCTAssertTrue(r.root.children.allSatisfy(\.isIncomplete))
+        XCTAssertEqual(r.stats.totalSize, r.root.size)
+        XCTAssertTrue(r.stats.emptyDirs.isEmpty, "unread folders must not be listed as empty")
+        XCTAssertFalse(scan().root.isIncomplete)
+    }
+
+    func testRescanningCompletesPartialScan() throws {
+        let r = partialScan()
+        let scanner = DiskScanner(rootPath: root.path, threshold: 512 * 1024)
+        for node in r.root.children {
+            XCTAssertTrue(r.root.isIncomplete)
+            let (fresh, stats) = try XCTUnwrap(scanner.scanSubtreeSync(node.path))
+            r.replace(node, with: fresh, stats: stats)
+        }
+        XCTAssertFalse(r.root.isIncomplete)
+        XCTAssertEqual(r.root.size, scan().root.size)
+        XCTAssertEqual(r.stats.totalSize, r.root.size)
+    }
+
+    func testRemovingUnreadFoldersClearsIncomplete() {
+        let r = partialScan()
+        for node in r.root.children { r.remove(node) }
+        XCTAssertFalse(r.root.isIncomplete)
+        XCTAssertEqual(r.stats.totalSize, r.root.size)
+    }
+
+    func testScanMeter() {
+        var m = ScanMeter(window: 5)
+        for t in 0...10 { m.update(items: t * 100, at: Double(t)) }
+        XCTAssertEqual(m.rate, 100, accuracy: 0.001)
+        XCTAssertEqual(m.idle, 0)
+        for t in 11...20 { m.update(items: 1000, at: Double(t)) }
+        XCTAssertEqual(m.rate, 0)
+        XCTAssertEqual(m.idle, 10)
+        XCTAssertNil(ScanMeter.fraction(measured: 5, used: 0))
+        XCTAssertEqual(ScanMeter.fraction(measured: 50, used: 100), 0.5)
+        XCTAssertEqual(ScanMeter.fraction(measured: 200, used: 100), 0.99)
     }
 
     func testFormatting() {

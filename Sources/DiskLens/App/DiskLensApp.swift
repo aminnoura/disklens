@@ -37,14 +37,17 @@ struct AppCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
-            Button("Scan Again") { model.startScan() }
+            Button("Check for Changes") { model.checkForChanges() }
                 .keyboardShortcut("r")
+            Button("Full Rescan") { model.startScan() }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
             Button("Scan Folder…") { model.chooseFolderAndScan() }
                 .keyboardShortcut("o")
-            Button("Scan Home Folder") { model.startScan(root: NSHomeDirectory()) }
+            Button("Scan Home Folder") { model.open(NSHomeDirectory()) }
                 .keyboardShortcut("h", modifiers: [.command, .shift])
             Button("Stop Scan") { model.cancelScan() }
                 .keyboardShortcut(".")
+                .disabled(!model.isScanning)
             Divider()
             Button("Export Current List as CSV…") { model.exportCurrentList() }
                 .keyboardShortcut("e")

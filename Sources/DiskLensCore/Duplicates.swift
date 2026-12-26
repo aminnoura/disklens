@@ -12,11 +12,24 @@ public struct DuplicateGroup: Identifiable, Sendable {
 
 /// Finds identical files: same size, then same head/tail hash, then same full SHA-256.
 public enum DuplicateFinder {
+    public struct Candidate: Sendable { public let file: FileNode; public let path: String; let size: Int64 }
+
+    /// Files that share their exact size with another one.
+    public static func candidates(in items: [FileNode], minSize: Int64) -> [Candidate] {
+        let files = items.filter { !$0.isDirectory && $0.logicalSize >= max(1, minSize) }
+        return Dictionary(grouping: files, by: \.logicalSize).values.filter { $0.count > 1 }.joined()
+            .map { Candidate(file: $0, path: $0.path, size: $0.logicalSize) }
+    }
+
     public static func find(in items: [FileNode], minSize: Int64,
                             progress: @escaping (Double, String) -> Void,
                             isCancelled: @escaping () -> Bool) -> [DuplicateGroup] {
-        let candidates = items.filter { !$0.isDirectory && $0.logicalSize >= max(1, minSize) }
-        let bySize = Dictionary(grouping: candidates, by: { $0.logicalSize }).filter { $0.value.count > 1 }
+        find(candidates(in: items, minSize: minSize), progress: progress, isCancelled: isCancelled)
+    }
+
+    public static func find(_ candidates: [Candidate], progress: @escaping (Double, String) -> Void,
+                            isCancelled: @escaping () -> Bool) -> [DuplicateGroup] {
+        let bySize = Dictionary(grouping: candidates, by: \.size).filter { $0.value.count > 1 }
         let totalGroups = bySize.count
         var done = 0
         var groups: [DuplicateGroup] = []
@@ -24,16 +37,16 @@ public enum DuplicateFinder {
         for (size, files) in bySize.sorted(by: { $0.key > $1.key }) {
             if isCancelled() { break }
             done += 1
-            progress(Double(done) / Double(max(1, totalGroups)), files[0].name)
+            progress(Double(done) / Double(max(1, totalGroups)), files[0].file.name)
             // Pass 1: first and last 64 KB.
-            var byQuick: [String: [FileNode]] = [:]
+            var byQuick: [String: [Candidate]] = [:]
             for f in files {
                 if let h = quickHash(f.path, size: size) { byQuick[h, default: []].append(f) }
             }
             for (_, same) in byQuick where same.count > 1 {
                 if isCancelled() { break }
                 // Pass 2: full content.
-                var byFull: [String: [FileNode]] = [:]
+                var byFull: [String: [Candidate]] = [:]
                 for f in same {
                     if size <= 128 * 1024 {
                         byFull["q", default: []].append(f) // the quick hash already covered the whole file
@@ -42,7 +55,7 @@ public enum DuplicateFinder {
                     }
                 }
                 for (_, dupes) in byFull where dupes.count > 1 {
-                    groups.append(DuplicateGroup(fileSize: size, files: dupes.sorted { $0.modified > $1.modified }))
+                    groups.append(DuplicateGroup(fileSize: size, files: dupes.map(\.file).sorted { $0.modified > $1.modified }))
                 }
             }
         }

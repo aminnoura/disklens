@@ -10,7 +10,11 @@ final class CoreTests: XCTestCase {
         func write(_ rel: String, _ bytes: Int, seed: UInt8 = 1) throws {
             let u = root.appendingPathComponent(rel)
             try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data((0..<bytes).map { UInt8(truncatingIfNeeded: $0 &* Int(seed) &+ Int(seed)) }).write(to: u)
+            // The pattern repeats every 256 bytes.
+            let block = Data((0..<256).map { UInt8(truncatingIfNeeded: $0 &* Int(seed) &+ Int(seed)) })
+            var data = Data(capacity: bytes + 256)
+            while data.count < bytes { data.append(block) }
+            try data.prefix(bytes).write(to: u)
         }
         try write("Movies/trip.mp4", 3_000_000, seed: 3)
         try write("Movies/clip.mov", 1_200_000, seed: 5)

@@ -54,6 +54,7 @@ struct LargestFoldersView: View {
                 if let n = rows.first(where: { ids.contains($0.id) }) { model.explore(n) }
             }
             .onChange(of: selection) { model.currentSelection = rows.filter { selection.contains($0.id) } }
+            .onChange(of: model.revision) { selection.formIntersection(computeRows().map(\.id)) }
         }
         .searchable(text: $search, placement: .toolbar, prompt: "Filter folders")
     }
@@ -156,6 +157,7 @@ struct DuplicatesView: View {
                 }
                 Divider()
                 SelectionBar(nodes: selectedNodes, warning: allCopiesSelected(groups) ? "Every copy of at least one file is selected." : nil)
+                    .onChange(of: model.revision) { selected.formIntersection(model.duplicates.flatMap(\.files).map(ObjectIdentifier.init)) }
             }
         }
     }
@@ -236,6 +238,7 @@ struct CleanupView: View {
                 }
                 Divider()
                 SelectionBar(nodes: selectedNodes)
+                    .onChange(of: model.revision) { selected = selected.intersection(selectable.filter(model.isInTree).map(ObjectIdentifier.init)) }
             }
         }
     }

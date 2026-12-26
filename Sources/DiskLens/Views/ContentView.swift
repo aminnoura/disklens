@@ -13,7 +13,11 @@ struct ContentView: View {
         } detail: {
             ZStack {
                 detail
-                if model.isScanning { ScanProgressView() }
+                // Only until the first results arrive, a few seconds later.
+                if model.isScanning && model.result == nil { ScanProgressView() }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if model.isScanning && model.result != nil { ScanBar() }
             }
         }
         .toolbar { MainToolbar() }
@@ -40,7 +44,13 @@ struct ContentView: View {
     private var subtitle: String {
         guard let r = model.result else { return "" }
         let when = r.date.formatted(date: .abbreviated, time: .shortened)
+        if model.isFillingIn { return "Scanning. Showing results so far." }
         if model.isPartial { return "Partial scan from \(when)" }
+        switch model.followState {
+        case .live: return model.isReconnected ? "Up to date, judging by the disk's used space" : "Up to date"
+        case .catchingUp: return "Checking what changed since \(when)…"
+        case .off: break
+        }
         return model.fromCache ? "Saved scan from \(when)" : "Scanned \(when)"
     }
 
@@ -135,14 +145,14 @@ struct MainToolbar: ToolbarContent {
                 Section("Disks") {
                     ForEach(model.volumes) { v in
                         Button {
-                            model.startScan(root: v.isRoot ? "/" : v.path)
+                            model.open(v.isRoot ? "/" : v.path)
                         } label: {
                             Label("\(v.name) — \(model.bytes(v.free)) free of \(model.bytes(v.total))", systemImage: v.symbol)
                         }
                     }
                 }
                 Section("Folders") {
-                    Button { model.startScan(root: NSHomeDirectory()) } label: { Label("Home Folder", systemImage: "house") }
+                    Button { model.open(NSHomeDirectory()) } label: { Label("Home Folder", systemImage: "house") }
                     Button { model.chooseFolderAndScan() } label: { Label("Choose Folder…", systemImage: "folder") }
                 }
                 Divider()
@@ -172,14 +182,44 @@ struct MainToolbar: ToolbarContent {
                 Button { model.cancelScan() } label: { Label("Stop", systemImage: "stop.circle") }
                     .disabled(model.isStopping)
             } else {
-                Button { model.startScan() } label: { Label("Scan", systemImage: "arrow.clockwise") }
-                    .help("Scan \(model.scanRootName) again (⌘R)")
+                Button { model.checkForChanges() } label: { Label("Check for Changes", systemImage: "arrow.clockwise") }
+                    .help("Check \(model.scanRootName) for changes (⌘R). To read everything again, press ⇧⌘R.")
             }
         }
     }
 }
 
 // MARK: - Progress, welcome, toast
+
+/// Progress of a scan that runs while the app is in use.
+struct ScanBar: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let p = model.progress
+        let root = model.scanJob?.root ?? ""
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 12) {
+                ProgressView().controlSize(.small)
+                Text(model.isFillingIn ? "Scanning. Results fill in as it goes." : "Scanning \(model.name(of: root)) in the background")
+                    .fontWeight(.medium).lineLimit(1)
+                if let used = model.scanUsedBytes, let f = ScanMeter.fraction(measured: p.bytes, used: used) {
+                    ProgressView(value: f).frame(width: 140)
+                    Text("About \(Int(f * 100))%").monospacedDigit()
+                }
+                Text("\(p.files.formatted()) files · \(model.bytes(p.bytes))").monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+                Text(p.currentPath).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !model.isFillingIn, model.scanJob?.result != nil { Button("Show") { model.open(root) } }
+                Button(model.isStopping ? "Stopping…" : "Stop") { model.cancelScan() }.disabled(model.isStopping)
+            }
+            .controlSize(.small)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+        }
+        .background(.bar)
+    }
+}
 
 struct ScanProgressView: View {
     @Environment(AppModel.self) private var model
@@ -252,12 +292,12 @@ struct WelcomeView: View {
                 CapacityMiniBar(volume: root).frame(maxWidth: 520)
             }
             HStack(spacing: 12) {
-                Button { model.startScan(root: "/") } label: {
+                Button { model.open("/") } label: {
                     Label("Scan Entire Disk", systemImage: "internaldrive").padding(.horizontal, 8)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-                Button { model.startScan(root: NSHomeDirectory()) } label: { Label("Scan Home Folder", systemImage: "house") }
+                Button { model.open(NSHomeDirectory()) } label: { Label("Scan Home Folder", systemImage: "house") }
                     .controlSize(.large)
                 Button { model.chooseFolderAndScan() } label: { Label("Choose Folder…", systemImage: "folder") }
                     .controlSize(.large)

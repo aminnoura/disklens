@@ -160,7 +160,7 @@ struct CategoryView: View {
     private func computeLocations() async {
         let src = items
         let logical = model.logicalSizes
-        let out = await Task.detached(priority: .utility) { () -> [(node: FileNode, size: Int64, count: Int)] in
+        let out = await model.readTree { () -> [(node: FileNode, size: Int64, count: Int)] in
             var d: [ObjectIdentifier: (FileNode, Int64, Int)] = [:]
             for n in src {
                 // Group by the folder holding the item (packages group by their own parent).
@@ -169,7 +169,7 @@ struct CategoryView: View {
                 if let e = d[k] { d[k] = (p, e.1 + n.size(logical: logical), e.2 + 1) } else { d[k] = (p, n.size(logical: logical), 1) }
             }
             return d.values.map { (node: $0.0, size: $0.1, count: $0.2) }.sorted { $0.size > $1.size }.prefix(30).map { $0 }
-        }.value
+        }
         locations = out
     }
 }

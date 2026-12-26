@@ -219,7 +219,7 @@ struct FileListView: View {
     private func recompute() async {
         computing = true
         let src = source, f = filter, order = sortOrder, logical = model.logicalSizes, limit = max(100, model.maxRows)
-        let out = await Task.detached(priority: .userInitiated) { () -> ([FileNode], Int64) in
+        let out = await model.readTree { () -> ([FileNode], Int64) in
             let now = Date()
             var matched: [FileNode] = []
             var total: Int64 = 0
@@ -229,7 +229,7 @@ struct FileListView: View {
             }
             matched.sort(using: order)
             return (matched, total)
-        }.value
+        }
         guard !Task.isCancelled else { return }
         allMatched = out.0
         rows = Array(out.0.prefix(limit))
@@ -243,12 +243,12 @@ struct FileListView: View {
 
     private func computeExtensions() async {
         let src = source
-        computedExts = await Task.detached(priority: .utility) { () -> [ExtOption] in
+        computedExts = await model.readTree { () -> [ExtOption] in
             var d: [String: (Int64, Int)] = [:]
             for n in src { d[n.ext, default: (0, 0)].0 += n.size; d[n.ext, default: (0, 0)].1 += 1 }
             return d.map { ExtOption(ext: $0.key, size: $0.value.0, count: $0.value.1) }
                 .sorted { $0.size > $1.size }.prefix(40).map { $0 }
-        }.value
+        }
     }
 }
 

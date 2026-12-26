@@ -36,6 +36,15 @@ DiskLens works without it, but macOS then hides some folders, such as Mail, Mess
 
 To include them, turn on DiskLens in **System Settings → Privacy & Security → Full Disk Access**, then reopen the app.
 
+## Scanning
+
+- Scans run in the background. The first results appear within seconds and fill in while you use the app.
+- Scans are saved. When you open a disk again, DiskLens asks macOS what changed since then and reads only those folders.
+- While a disk is open, DiskLens follows changes made by you or other apps and updates its numbers.
+- Disks in formats such as exFAT lose their record of changes when they are disconnected. DiskLens then compares the used space, and scans again only if it doesn't add up. A change that leaves the used space the same, such as renaming files on another computer, can be missed.
+
+To read everything again, choose **File → Full Rescan** (⇧⌘R).
+
 ## Privacy
 
 DiskLens makes no network connections. Scan results are saved only on your Mac, in `~/Library/Application Support/DiskLens`.

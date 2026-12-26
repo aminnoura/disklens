@@ -21,8 +21,8 @@ struct OverviewView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                if model.fromCache { cacheBanner }
-                if model.isPartial { partialBanner }
+                if model.fromCache && model.followState == .off && !model.isScanning { cacheBanner }
+                if model.isPartial && !model.isFillingIn { partialBanner }
                 capacitySection
                 HStack(alignment: .top, spacing: 20) {
                     donutSection.frame(maxWidth: 380)
@@ -67,7 +67,7 @@ struct OverviewView: View {
             }
             out.append(CapacitySegment(id: "unaccounted", title: model.isPartial ? "Not scanned yet" : model.hasFullDiskAccess ? "Hidden system data" : "Protected or unreadable data",
                                        bytes: rest, color: Palette.unaccounted,
-                                       note: model.isPartial ? "The scan was stopped before reaching this data." : "Data macOS didn't let DiskLens read: \(result.stats.inaccessibleCount.formatted()) folders such as Photos, Mail, Messages and other apps' containers, plus Spotlight indexes, snapshots and system-only folders. Grant Full Disk Access and rescan to measure most of it."))
+                                       note: model.isPartial ? "The scan hasn't reached this data." : "Data macOS didn't let DiskLens read: \(result.stats.inaccessibleCount.formatted()) folders such as Photos, Mail, Messages and other apps' containers, plus Spotlight indexes, snapshots and system-only folders. Grant Full Disk Access and rescan to measure most of it."))
         } else {
             out.append(CapacitySegment(id: "rest", title: "Rest of the disk (not in this folder)", bytes: rest, color: Palette.unaccounted))
         }
@@ -84,7 +84,7 @@ struct OverviewView: View {
     private var cacheBanner: some View {
         HStack {
             Image(systemName: "clock.arrow.circlepath")
-            Text("These are saved results from \(result.date.formatted(date: .abbreviated, time: .shortened)). Rescan to see changes made since.")
+            Text("These are saved results from \(result.date.formatted(date: .abbreviated, time: .shortened)). DiskLens can't tell what changed since then, so it needs one full scan. You can keep using the app meanwhile.")
             Spacer()
             Button("Rescan Now") { model.startScan(root: result.rootPath) }
         }

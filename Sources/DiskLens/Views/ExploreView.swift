@@ -239,6 +239,7 @@ struct ChildrenTable: View {
             model.currentSelection = sel
             if let first = sel.first { model.exploreSelection = first }
         }
+        .onChange(of: model.revision) { selection.formIntersection(node.children.map(\.id)) }
         .onKeyPress(.space) {
             guard let n = rows.first(where: { selection.contains($0.id) }) else { return .ignored }
             model.quickLook(model.quickLookURL == nil ? n : nil)

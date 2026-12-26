@@ -1,5 +1,16 @@
 import Foundation
 
+/// Files too small to keep as nodes, grouped so their folder can be recounted exactly.
+struct FoldedEntry: Equatable, Sendable {
+    var category: FileCategory
+    var age: UInt8
+    /// Nil for bytes without a file type (folder metadata).
+    var ext: String?
+    var size: Int64
+    var logical: Int64
+    var count: Int32
+}
+
 /// One retained file, package or folder in the scanned tree.
 ///
 /// Items smaller than the scan's detail threshold are not kept as nodes; their
@@ -35,6 +46,10 @@ public final class FileNode: Identifiable, Hashable, @unchecked Sendable {
     public internal(set) var isIncomplete = false
 
     public var children: [FileNode] = []
+    /// What `smallSize` is made of. Empty inside packages, which count as one item.
+    var folded: [FoldedEntry] = []
+    /// File system identity of a folder, to tell it from another one with the same name.
+    var fileID: UInt64 = 0
 
     private static let pathLock = NSRecursiveLock()
     private var cachedPath: String?
@@ -142,6 +157,20 @@ public final class FileNode: Identifiable, Hashable, @unchecked Sendable {
         return node
     }
 
+    /// The deepest retained folder on the way to `target`, which may no longer exist.
+    public func nearestFolder(to target: String) -> FileNode? {
+        let base = path
+        if target == base { return self }
+        let prefix = base.hasSuffix("/") ? base : base + "/"
+        guard target.hasPrefix(prefix) else { return nil }
+        var node = self
+        for comp in target.dropFirst(prefix.count).split(separator: "/") {
+            guard let next = node.children.first(where: { $0.isDirectory && $0.name == comp }) else { break }
+            node = next
+        }
+        return node
+    }
+
     /// Visits every item (file or outermost package) below this node.
     public func forEachItem(_ body: (FileNode) -> Void) {
         var stack: [FileNode] = [self]
@@ -155,6 +184,9 @@ public final class FileNode: Identifiable, Hashable, @unchecked Sendable {
     public var directSize: Int64 {
         size - children.reduce(0) { $0 + ($1.isFolder ? $1.size : 0) }
     }
+
+    /// Space taken by the folder itself, without anything in it.
+    var ownSize: Int64 { size - smallSize - children.reduce(0) { $0 + $1.size } }
 
     /// Recomputes `isIncomplete` for a folder that was itself fully listed.
     func refreshIncomplete() {

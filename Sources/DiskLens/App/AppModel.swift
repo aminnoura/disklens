@@ -36,6 +36,21 @@ final class ProgressBox: @unchecked Sendable {
     }
 }
 
+/// A scan that is running, whether or not its results are on screen.
+@MainActor
+final class ScanJob {
+    let root: String
+    let scanner: DiskScanner
+    /// Results so far. Nil while an existing complete result stays in use.
+    var result: ScanResult?
+    /// Changes not yet passed on to the lists.
+    var changes = TreeChanges()
+    init(root: String, scanner: DiskScanner) { self.root = root; self.scanner = scanner }
+}
+
+/// Whether the results on screen are being kept up to date.
+enum FollowState { case off, catchingUp, live }
+
 @Observable @MainActor
 final class AppModel {
     // MARK: Settings (persisted)
@@ -70,7 +85,13 @@ final class AppModel {
     var result: ScanResult?
     var index: ScanIndex?
     var fromCache = false
-    var isScanning = false
+    private(set) var scanJob: ScanJob?
+    var isScanning: Bool { scanJob != nil }
+    /// The scan is adding to the results on screen.
+    var isFillingIn: Bool { scanJob?.result.map { $0 === result } ?? false }
+    private(set) var followState = FollowState.off
+    /// The disk was disconnected since the last scan, so earlier changes are judged by its used space.
+    private(set) var isReconnected = false
     var progress = ScanProgress.Snapshot()
     var scanStarted = Date()
     var scanMeter = ScanMeter()
@@ -83,13 +104,26 @@ final class AppModel {
     /// Bumped whenever the tree changes, so views recompute.
     var revision = 0
 
-    @ObservationIgnored private var activeProgress: ScanProgress?
-    @ObservationIgnored private var scanner: DiskScanner?
+    @ObservationIgnored private var watcher: ChangeWatcher?
+    @ObservationIgnored private var updater: DiskScanner?
+    @ObservationIgnored private var pendingChanges = ChangeWatcher.Batch()
+    @ObservationIgnored private var isProcessingChanges = false
+    /// Folders that change all the time are read less often.
+    @ObservationIgnored private var cooldown: [String: Date] = [:]
+    /// Background work that is reading the tree. It must not change until this is zero.
+    @ObservationIgnored private var treeReaders = 0
+    /// Keeps removed nodes until views have dropped them from their selections.
+    @ObservationIgnored private var retired: [FileNode] = []
+    @ObservationIgnored private var listCost: TimeInterval = 0
+    @ObservationIgnored private var cleanupCost: TimeInterval = 0
+    @ObservationIgnored private var cleanupTask: Task<Void, Never>?
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var lastSave = Date.distantPast
 
     // MARK: Navigation
 
     var sidebar: SidebarItem? = .overview
-    var exploreNode: FileNode?
+    var exploreNode: FileNode? { didSet { _ = exploreNode?.path } } // remembers the path in case the node goes away
     var exploreSelection: FileNode?
     var backStack: [FileNode] = []
     var forwardStack: [FileNode] = []
@@ -164,6 +198,7 @@ final class AppModel {
     // MARK: Lifecycle
 
     func onLaunch() {
+        watchDisks()
         refreshVolumes()
         hasFullDiskAccess = Permissions.hasFullDiskAccess()
         applyAppearance()
@@ -186,21 +221,14 @@ final class AppModel {
         }
         // `open DiskLens.app --args --scan ~/Movies` scans a folder right away.
         if let i = args.firstIndex(of: "--scan"), i + 1 < args.count {
-            startScan(root: (args[i + 1] as NSString).expandingTildeInPath)
+            open((args[i + 1] as NSString).expandingTildeInPath)
             return
         }
         let root = defaultRoot
         scanRoot = root
         volume = VolumeInfo.containing(root)
-        Task {
-            let loaded = await Task.detached(priority: .userInitiated) { () -> (ScanResult, ScanIndex)? in
-                guard let r = ScanCache.load(root: root) else { return nil }
-                return (r, ScanIndex(root: r.root))
-            }.value
-            if let (r, idx) = loaded, result == nil, !isScanning {
-                adopt(r, index: idx, scanner: nil, fromCache: true)
-            }
-        }
+        // Only show what's there: a full scan should not start by itself.
+        Task { _ = await showSaved(root) }
     }
 
     func refreshVolumes() {
@@ -216,51 +244,135 @@ final class AppModel {
         }
     }
 
+    // MARK: Opening
+
+    /// Shows a disk or folder, without scanning again if that can be avoided.
+    func open(_ root: String) {
+        if let job = scanJob, job.root == root {
+            if let r = job.result, r !== result { show(r, following: false) }
+            return
+        }
+        if let result, result.rootPath == root { checkForChanges(); return }
+        if followState != .off, let node = result?.root.descendant(atPath: root), node.isDirectory {
+            explore(node)
+            toast = Toast(text: "Shown from the scan of \(scanRootName), which is up to date")
+            return
+        }
+        let before = result
+        Task {
+            let shown = await showSaved(root)
+            // Something else may have been opened in the meantime.
+            if shown ? result?.rootPath == root && followState == .off : result === before { startScan(root: root) }
+        }
+    }
+
+    /// Loads a saved scan and brings it up to date. False if there is none.
+    private func showSaved(_ root: String) async -> Bool {
+        let before = result
+        busyMessage = "Opening \((root as NSString).lastPathComponent)…"
+        let loaded = await Task.detached(priority: .userInitiated) { () -> (ScanResult, ScanIndex)? in
+            guard let r = ScanCache.load(root: root) else { return nil }
+            return (r, ScanIndex(root: r.root))
+        }.value
+        busyMessage = nil
+        guard let (r, idx) = loaded, result === before else { return false }
+        show(r, index: idx, fromCache: true)
+        return true
+    }
+
+    /// The Scan button: a full scan only when changes can't be followed.
+    func checkForChanges() {
+        guard followState != .off else { startScan(); return }
+        toast = Toast(text: followState == .live ? "\(scanRootName) is up to date. DiskLens follows changes as they happen."
+                                                 : "Checking what changed since the last scan…")
+    }
+
     // MARK: Scanning
 
+    /// Reads everything again, in the background.
     func startScan(root: String? = nil) {
-        if let root { scanRoot = root }
-        guard !isScanning else { return }
+        let root = root ?? result?.rootPath ?? scanRoot
+        guard scanJob == nil else {
+            toast = Toast(text: "A scan of \(name(of: scanJob!.root)) is running. Stop it to start another one.")
+            return
+        }
         hasFullDiskAccess = Permissions.hasFullDiskAccess()
         let p = ScanProgress()
-        activeProgress = p
         progress = .init()
         scanMeter = ScanMeter()
         scanUsedBytes = nil
         isStopping = false
-        isScanning = true
         scanStarted = Date()
-        let s = DiskScanner(rootPath: scanRoot, threshold: Int64(thresholdKB) * 1024, progress: p)
+        let job = ScanJob(root: root, scanner: DiskScanner(rootPath: root, threshold: Int64(thresholdKB) * 1024, progress: p))
+        scanJob = job
+        if result == nil { scanRoot = root }
         // Keep macOS from throttling (App Nap) while the window is in the background.
         let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Scanning disk")
+        startTicker(p)
+        loadUsedBytes(for: root)
         Task {
             defer { ProcessInfo.processInfo.endActivity(activity) }
-            startTicker(p)
-            loadUsedBytes(for: s.rootPath)
-            let (r, idx) = await Task.detached(priority: .userInitiated) { () -> (ScanResult, ScanIndex?) in
-                let r = await s.scan()
-                // Stopped before anything was read: nothing to show.
-                if r.root.isIncomplete && r.root.children.isEmpty { return (r, nil) }
-                return (r, ScanIndex(root: r.root))
-            }.value
-            isScanning = false
-            isStopping = false
-            let partial = r.root.isIncomplete
-            // A complete scan of the same place is worth more than a partial one.
-            let hasBetter = partial && result?.rootPath == r.rootPath && !isPartial
-            guard let idx, !hasBetter else {
-                if let result { scanRoot = result.rootPath }
-                toast = Toast(text: result == nil ? "Scan stopped before anything was read." : "Scan stopped. Showing the previous results.")
-                return
-            }
-            // A cancelled scanner can't rescan folders; a new one is made when needed.
-            adopt(r, index: idx, scanner: r.wasCancelled ? nil : s, fromCache: false)
-            if partial {
-                toast = Toast(text: "Scan stopped. Showing the \(r.stats.fileCount.formatted()) files scanned so far.")
-            } else {
-                Task.detached(priority: .background) { try? ScanCache.save(r) }
-            }
+            // Complete results stay on screen, and up to date, until the new ones are ready.
+            if let result, result.rootPath == root, !isPartial { await scanBehind(job) } else { await scanInView(job) }
         }
+    }
+
+    private func scanBehind(_ job: ScanJob) async {
+        let scanner = job.scanner
+        let (r, idx) = await Task.detached(priority: .userInitiated) { () -> (ScanResult, ScanIndex) in
+            let r = await scanner.scan()
+            return (r, ScanIndex(root: r.root))
+        }.value
+        scanJob = nil
+        if r.root.isIncomplete { toast = Toast(text: "Scan stopped. The previous results are unchanged."); return }
+        await finish(r, idx, isShown: result?.rootPath == r.rootPath)
+    }
+
+    private func scanInView(_ job: ScanJob) async {
+        let scanner = job.scanner
+        var lastUpdate = Date()
+        await scanner.scanInParts(begin: { r in
+            job.result = r
+            self.show(r, following: false)
+        }, add: { parts in
+            await self.waitForReaders()
+            guard let r = job.result else { return }
+            job.changes.merge(r.add(parts))
+            guard self.result === r, Date().timeIntervalSince(lastUpdate) > max(1, 10 * self.listCost) else { return }
+            self.treeChanged(job.changes)
+            job.changes = TreeChanges()
+            lastUpdate = Date()
+        })
+        guard let r = job.result else { scanJob = nil; return }
+        await waitForReaders()
+        r.finish(scannedBy: scanner)
+        let idx = await readTree { ScanIndex(root: r.root) }
+        scanJob = nil
+        let isShown = result === r
+        if r.root.isIncomplete {
+            guard isShown else { return }
+            index = idx
+            settle()
+            toast = Toast(text: "Scan stopped. Showing the \(r.stats.fileCount.formatted()) files scanned so far.")
+            return
+        }
+        await finish(r, idx, isShown: isShown)
+    }
+
+    private func finish(_ r: ScanResult, _ idx: ScanIndex, isShown: Bool) async {
+        if isShown {
+            show(r, index: idx, fromCache: false)
+            await save(r)
+        } else {
+            await save(r)
+            toast = Toast(text: "The scan of \(name(of: r.rootPath)) is finished. Choose it in the disk menu to see it.")
+        }
+    }
+
+    func name(of root: String) -> String {
+        if root == "/" { return volumes.first(where: \.isRoot)?.name ?? "Macintosh HD" }
+        if root == NSHomeDirectory() { return "your home folder" }
+        return (root as NSString).lastPathComponent
     }
 
     /// Refreshes the numbers on screen. A plain timer, so nothing the scan does can hold it up.
@@ -268,7 +380,7 @@ final class AppModel {
         var lastMeter = 0.0, lastLog = 0.0
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
-                guard let self, self.isScanning, self.activeProgress === p else { timer.invalidate(); return }
+                guard let self, self.scanJob?.scanner.progress === p else { timer.invalidate(); return }
                 self.progress = p.snapshot()
                 let now = ProcessInfo.processInfo.systemUptime
                 if now - lastMeter >= 1 {
@@ -287,12 +399,12 @@ final class AppModel {
 
     /// Progress can only be estimated when a whole volume is scanned.
     private func loadUsedBytes(for root: String) {
-        let token = activeProgress
+        let token = scanJob?.scanner.progress
         DispatchQueue.global(qos: .userInitiated).async {
             guard let v = VolumeInfo.containing(root), root == v.path || (root == "/" && v.isRoot) else { return }
             let used = v.used
             DispatchQueue.main.async {
-                guard self.isScanning, self.activeProgress === token else { return }
+                guard let token, self.scanJob?.scanner.progress === token else { return }
                 self.scanUsedBytes = used
             }
         }
@@ -300,33 +412,250 @@ final class AppModel {
 
     func cancelScan() {
         isStopping = true
-        activeProgress?.cancel()
+        scanJob?.scanner.progress.cancel()
     }
 
     func chooseFolderAndScan() {
         if let path = FileActions.chooseFolder(message: "Choose a folder or disk to analyze") {
-            startScan(root: path)
+            open(path)
         }
     }
 
-    private func adopt(_ r: ScanResult, index idx: ScanIndex, scanner s: DiskScanner?, fromCache cached: Bool) {
+    /// Puts results on screen. Navigation is kept when they are for the same place.
+    private func show(_ r: ScanResult, index idx: ScanIndex? = nil, fromCache cached: Bool = false, following: Bool = true) {
+        let isSamePlace = result?.rootPath == r.rootPath
+        if let old = result, old !== r, !isSamePlace, saveTask != nil { Task { await save(old) } }
+        stopFollowing()
+        if let result, result !== r { retired = [result.root] }
         result = r
-        index = idx
-        scanner = s
+        index = idx ?? ScanIndex(root: r.root)
         fromCache = cached
         scanRoot = r.rootPath
         volume = VolumeInfo.containing(r.rootPath)
-        exploreNode = r.root
-        exploreSelection = nil
-        backStack = []
-        forwardStack = []
         duplicates = []
         dupSearched = false
-        categoryFilters = [:]
-        revision += 1
+        if isSamePlace {
+            settle()
+        } else {
+            exploreNode = r.root
+            exploreSelection = nil
+            backStack = []
+            forwardStack = []
+            categoryFilters = [:]
+            revision += 1
+        }
         refreshCleanup()
         fetchAppUsage()
         refreshContainer()
+        if following { startFollowing(r) }
+    }
+
+    // MARK: Keeping up with changes
+
+    /// Runs work that reads the tree in the background, and holds off changes to it meanwhile.
+    func readTree<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        treeReaders += 1
+        defer { treeReaders -= 1 }
+        return await Task.detached(priority: .userInitiated, operation: work).value
+    }
+
+    /// Call right before changing the tree, without another `await` in between.
+    private func waitForReaders() async {
+        while treeReaders > 0 { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    private func startFollowing(_ r: ScanResult) {
+        guard r.isExact, !r.root.isIncomplete, let c = r.checkpoint else { return }
+        let coverage = c.coverage(for: r.rootPath)
+        guard coverage != .none else { return }
+        isReconnected = coverage == .sinceConnected
+        updater = DiskScanner(updating: r)
+        watcher = ChangeWatcher(root: r.rootPath, since: c.eventID) { [weak self] batch in
+            Task { @MainActor in self?.receive(batch, for: r) }
+        }
+        followState = watcher == nil ? .off : .catchingUp
+    }
+
+    private func stopFollowing() {
+        watcher?.stop()
+        watcher = nil
+        updater = nil
+        pendingChanges = .init()
+        cooldown = [:]
+        followState = .off
+        isReconnected = false
+    }
+
+    private func receive(_ batch: ChangeWatcher.Batch, for r: ScanResult) {
+        guard result === r, watcher != nil else { return }
+        pendingChanges.merge(batch)
+        guard !isProcessingChanges else { return }
+        isProcessingChanges = true
+        Task {
+            await processChanges(r)
+            isProcessingChanges = false
+            // Changes for newly opened results may have arrived in the meantime.
+            if let now = result, now !== r { receive(.init(), for: now) }
+        }
+    }
+
+    private func processChanges(_ r: ScanResult) async {
+        while result === r, watcher != nil {
+            let batch = pendingChanges
+            let isIdle = batch.folders.isEmpty && batch.trees.isEmpty && !batch.isCaughtUp && !batch.isLost
+            if isIdle { return }
+            // Past this point a full scan is faster than reading single folders.
+            if batch.isLost || batch.folders.count > max(5000, r.stats.dirCount / 2) {
+                Self.log.notice("can't follow changes: lost=\(batch.isLost), folders=\(batch.folders.count)")
+                stopFollowing()
+                fromCache = true
+                // The disk may just have been ejected.
+                if FileManager.default.fileExists(atPath: r.rootPath) { startScan(root: r.rootPath) }
+                return
+            }
+            let started = Date()
+            pendingChanges = .init()
+            var requests = await readTree { () -> [ScanResult.RefreshRequest] in
+                r.folders(holding: batch.folders).map(r.refreshRequest(for:))
+            }
+            // Folders that take long to read and were read a moment ago can wait.
+            var waiting: [ScanResult.RefreshRequest] = []
+            if followState == .live {
+                waiting = requests.filter { (cooldown[$0.path] ?? .distantPast) > started }
+                requests.removeAll { (cooldown[$0.path] ?? .distantPast) > started }
+            }
+            guard result === r, let updater else { return }
+            let updates = await updater.refresh(requests)
+            await waitForReaders()
+            guard result === r else { return }
+            let changes = r.apply(updates)
+            for t in batch.trees { if let n = r.root.nearestFolder(to: t) { await rescanAsync(n) } }
+            guard result === r, watcher != nil else { return }
+            pendingChanges.folders.formUnion(waiting.map(\.path))
+            if cooldown.count > 1000 { cooldown = cooldown.filter { $0.value > started } }
+            for u in updates where u.seconds > 0.02 { cooldown[u.path] = Date().addingTimeInterval(min(300, 100 * u.seconds)) }
+            await waitForReaders()
+            if waiting.isEmpty, batch.lastEventID > 0 { r.checkpoint?.eventID = batch.lastEventID }
+            if !changes.isEmpty {
+                treeChanged(changes)
+                // Saving a scan changes a folder too, which is no reason to save again.
+                if !requests.allSatisfy({ $0.path.hasPrefix(ScanCache.directory.path) }) { saveSoon() }
+            }
+            if batch.isCaughtUp {
+                Self.log.notice("caught up: \(requests.count) folders read in \(Date().timeIntervalSince(started), format: .fixed(precision: 1)) s")
+                if isReconnected {
+                    if hasMissedChanges(r) { stopFollowing(); startScan(root: r.rootPath); return }
+                    r.adoptCurrentLog()
+                }
+                followState = .live
+                fromCache = false
+            }
+            guard followState == .live else { continue }
+            await pause(max(1, 10 * listCost))
+        }
+    }
+
+    /// Waits between updates. While no window is visible, that's until one is or a minute has passed.
+    private func pause(_ seconds: TimeInterval) async {
+        try? await Task.sleep(for: .seconds(seconds))
+        let start = Date()
+        while !NSApp.isActive, !NSApp.occlusionState.contains(.visible), Date().timeIntervalSince(start) < 60 { try? await Task.sleep(for: .seconds(1)) }
+    }
+
+    /// Whether the used space shows changes that weren't logged, for example because another computer made them.
+    private func hasMissedChanges(_ r: ScanResult) -> Bool {
+        guard let before = r.checkpoint?.unexplained, let now = r.unexplainedSpace() else { return true }
+        Self.log.notice("reconnected disk: \(now - before) bytes differ")
+        return abs(now - before) > 50_000_000
+    }
+
+    private func watchDisks() {
+        let center = NSWorkspace.shared.notificationCenter
+        func on(_ name: Notification.Name, _ body: @escaping @MainActor (AppModel, String) -> Void) {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                guard let path = (note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.path else { return }
+                MainActor.assumeIsolated { if let self { body(self, path) } }
+            }
+        }
+        on(NSWorkspace.willUnmountNotification) { model, path in
+            // Reconnecting can only be compared with a state saved now.
+            guard let r = model.result, r.rootPath == path, model.followState == .live, model.treeReaders == 0 else { return }
+            r.checkpoint?.unexplained = r.unexplainedSpace()
+            model.stopFollowing()
+            model.fromCache = true
+            Task { await model.write(r) }
+        }
+        on(NSWorkspace.didUnmountNotification) { model, _ in model.refreshVolumes() }
+        on(NSWorkspace.didMountNotification) { model, path in
+            model.refreshVolumes()
+            if let r = model.result, r.rootPath == path, model.followState == .off, !model.isScanning { model.startFollowing(r) }
+        }
+    }
+
+    func isInTree(_ n: FileNode) -> Bool { result.map { n.root === $0.root } ?? false }
+
+    /// Updates everything made from the tree after part of it changed.
+    private func treeChanged(_ changes: TreeChanges) {
+        guard let result, let old = index, !changes.isEmpty else { return }
+        let start = Date()
+        retired = changes.removed
+        index = old.applying(changes, root: result.root)
+        settle()
+        listCost = Date().timeIntervalSince(start)
+    }
+
+    /// Moves navigation and lists off nodes that are no longer in the tree.
+    private func settle() {
+        guard let result else { return }
+        let attached: (FileNode) -> Bool = { $0.root === result.root }
+        func current(_ n: FileNode) -> FileNode? { attached(n) ? n : result.root.descendant(atPath: n.path) }
+        if let e = exploreNode, !attached(e) { exploreNode = result.root.nearestFolder(to: e.path) ?? result.root }
+        if let e = exploreSelection { exploreSelection = current(e) }
+        backStack = backStack.compactMap(current)
+        forwardStack = forwardStack.compactMap(current)
+        duplicates = duplicates.compactMap { g in
+            let files = g.files.filter(attached)
+            if files.count == g.files.count { return g }
+            return files.count > 1 ? DuplicateGroup(fileSize: g.fileSize, files: files) : nil
+        }
+        revision += 1
+        volume = VolumeInfo.containing(result.rootPath)
+        refreshCleanup()
+    }
+
+    // MARK: Saving
+
+    /// Saves now and then. Changes that aren't saved yet are found again on the next launch.
+    private func saveSoon() {
+        guard saveTask == nil, let r = result, !r.root.isIncomplete else { return }
+        let wait = max(20, 300 - Date().timeIntervalSince(lastSave))
+        saveTask = Task {
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled else { return }
+            saveTask = nil
+            if result === r { await save(r) }
+        }
+    }
+
+    private func save(_ r: ScanResult) async {
+        saveTask?.cancel()
+        saveTask = nil
+        // Never replace a complete saved scan with a partial one.
+        guard !r.root.isIncomplete else { return }
+        await waitForReaders()
+        r.checkpoint?.unexplained = r.unexplainedSpace()
+        await write(r)
+    }
+
+    private func write(_ r: ScanResult) async {
+        lastSave = Date()
+        let data = await readTree { try? ScanCache.encode(r) }
+        guard let data else { return }
+        let url = ScanCache.fileURL(for: r.rootPath)
+        await Task.detached(priority: .utility) {
+            try? FileManager.default.createDirectory(at: ScanCache.directory, withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }.value
     }
 
     func refreshContainer() {
@@ -339,13 +668,18 @@ final class AppModel {
     }
 
     func refreshCleanup() {
-        guard let result, let index else { cleanup = []; return }
-        let opts = CleanupAnalyzer.Options(downloadsDays: downloadsDays, excluded: excludedPaths)
-        let root = result.root
-        let rev = revision
-        Task {
-            let out = await Task.detached(priority: .utility) { CleanupAnalyzer.analyze(root: root, index: index, options: opts) }.value
-            if rev == revision { cleanup = out }
+        guard result != nil else { cleanup = []; return }
+        guard cleanupTask == nil else { return } // one is about to run
+        cleanupTask = Task {
+            // Changes often come in bursts.
+            if !cleanup.isEmpty { try? await Task.sleep(for: .seconds(max(1, 20 * cleanupCost))) }
+            cleanupTask = nil
+            guard let result, let index else { return }
+            let opts = CleanupAnalyzer.Options(downloadsDays: downloadsDays, excluded: excludedPaths)
+            let start = Date()
+            let out = await readTree { CleanupAnalyzer.analyze(root: result.root, index: index, options: opts) }
+            cleanupCost = Date().timeIntervalSince(start)
+            if self.result === result { cleanup = out }
         }
     }
 
@@ -360,32 +694,6 @@ final class AppModel {
         }
     }
 
-    private func rebuildDerived() {
-        guard let result else { return }
-        index = ScanIndex(root: result.root)
-        let attached: (FileNode) -> Bool = { $0.root === result.root }
-        backStack = backStack.filter(attached)
-        forwardStack = forwardStack.filter(attached)
-        if let e = exploreSelection, !attached(e) { exploreSelection = nil }
-        duplicates = duplicates.compactMap { g in
-            let files = g.files.filter(attached)
-            return files.count > 1 ? DuplicateGroup(fileSize: g.fileSize, files: files) : nil
-        }
-        revision += 1
-        volume = VolumeInfo.containing(result.rootPath)
-        refreshCleanup()
-    }
-
-    private func saveCache() {
-        // Never replace a complete saved scan with a partial one.
-        guard let result, !result.root.isIncomplete, let data = try? ScanCache.encode(result) else { return }
-        let url = ScanCache.fileURL(for: result.rootPath)
-        Task.detached(priority: .background) {
-            try? FileManager.default.createDirectory(at: ScanCache.directory, withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
-        }
-    }
-
     /// Rescans one folder (after changes made outside the app or an undo).
     func rescan(_ node: FileNode) {
         Task { await rescanAsync(node) }
@@ -396,25 +704,38 @@ final class AppModel {
         var target = node.enclosingPackage ?? node
         if !target.isDirectory, let p = target.parent { target = p }
         if target.parent == nil { startScan(root: result.rootPath); return }
-        let s = scanner ?? DiskScanner(rootPath: result.rootPath, threshold: result.threshold)
-        scanner = s
+        let s = updater ?? DiskScanner(updating: result)
         busyMessage = "Rescanning \(target.name)…"
-        let path = target.path
-        let fresh = await s.scanSubtree(path)
+        let fresh = await s.scanSubtree(target.path)
         busyMessage = nil
-        guard target.root === result.root else { return }
+        await waitForReaders()
+        guard self.result === result, target.root === result.root else { return }
+        var changes = TreeChanges()
+        changes.removed = [target]
+        changes.resized = Set(target.lineage.dropLast())
         if let (newNode, stats) = fresh {
-            let explored = exploreNode
             result.replace(target, with: newNode, stats: stats)
-            if let e = explored, e === target || e.isDescendant(of: target) {
-                exploreNode = result.root.descendant(atPath: e.path) ?? newNode
-            }
+            changes.added = [newNode]
         } else {
-            if let e = exploreNode, e === target || e.isDescendant(of: target) { exploreNode = target.parent }
             result.remove(target)
         }
-        rebuildDerived()
-        saveCache()
+        treeChanged(changes)
+        saveSoon()
+    }
+
+    /// Reads the given folders again, without their subfolders.
+    private func refresh(folders paths: Set<String>) async {
+        guard let result else { return }
+        guard result.isExact else {
+            for n in result.folders(holding: paths) { await rescanAsync(n) }
+            return
+        }
+        let scanner = updater ?? DiskScanner(updating: result)
+        let updates = await scanner.refresh(result.folders(holding: paths).map(result.refreshRequest(for:)))
+        await waitForReaders()
+        guard self.result === result else { return }
+        treeChanged(result.apply(updates))
+        saveSoon()
     }
 
     // MARK: Explore navigation
@@ -458,7 +779,8 @@ final class AppModel {
     // MARK: Trash
 
     func requestTrash(_ nodes: [FileNode]) {
-        requestTrash(items: nodes.map(TrashItem.init(node:)))
+        // Items that have left the tree have no reliable path any more.
+        requestTrash(items: nodes.filter(isInTree).map(TrashItem.init(node:)))
     }
 
     func requestTrash(items: [TrashItem]) {
@@ -498,7 +820,7 @@ final class AppModel {
                 return (done, failures)
             }.value
             busyMessage = nil
-            applyRemoval(done.map(\.0))
+            await applyRemoval(done.map(\.0))
             lastTrashed = permanently ? [] : done.compactMap { pair in pair.1.map { (pair.0.url, $0) } }
             let freed = done.reduce(Int64(0)) { $0 + $1.0.size }
             if !done.isEmpty {
@@ -513,24 +835,30 @@ final class AppModel {
         }
     }
 
-    private func applyRemoval(_ items: [TrashItem]) {
+    private func applyRemoval(_ items: [TrashItem]) async {
+        await waitForReaders()
         guard let result, !items.isEmpty else { return }
+        var changes = TreeChanges()
         for item in items {
             let path = item.url.path
-            if let n = item.node ?? result.root.descendant(atPath: path), n.root === result.root, n.parent != nil {
-                if let e = exploreNode, e === n || e.isDescendant(of: n) { exploreNode = n.parent }
+            // Following changes may have removed the item already.
+            let node = item.node.flatMap { $0.root === result.root ? $0 : nil } ?? result.root.descendant(atPath: path)
+            if let n = node, n.parent != nil {
+                changes.removed.append(n)
+                changes.resized.formUnion(n.lineage.dropLast())
                 result.remove(n)
             } else {
                 result.stats.emptyDirs.removeAll { $0 == path }
+                changes.resized.insert(result.root)
             }
         }
-        rebuildDerived()
-        saveCache()
+        treeChanged(changes)
+        saveSoon()
     }
 
     func undoTrash() {
         let moves = lastTrashed
-        guard !moves.isEmpty, let result else { return }
+        guard !moves.isEmpty else { return }
         lastTrashed = []
         toast = nil
         let fm = FileManager.default
@@ -541,15 +869,7 @@ final class AppModel {
         }
         let parents = Set(restored.map { ($0 as NSString).deletingLastPathComponent })
         Task {
-            for p in parents {
-                var path = p
-                var node: FileNode?
-                while node == nil && path.count >= result.rootPath.count {
-                    if let n = result.root.descendant(atPath: path), n.isDirectory { node = n }
-                    path = (path as NSString).deletingLastPathComponent
-                }
-                await rescanAsync(node ?? result.root)
-            }
+            await refresh(folders: parents)
             toast = Toast(text: "Restored \(restored.count) item\(restored.count == 1 ? "" : "s") from the Trash")
         }
     }
@@ -576,20 +896,22 @@ final class AppModel {
         let token = ScanProgress()
         dupToken = token
         let excluded = excludedPaths
-        let items = index.items.filter { $0.category != .trash && !CleanupAnalyzer.isExcluded($0.path, excluded) }
-        let minSize = Int64(max(1, duplicateMinMB)) * 1_000_000
+        // Taken now, because the tree may change during the search.
+        let candidates = DuplicateFinder.candidates(in: index.items, minSize: Int64(max(1, duplicateMinMB)) * 1_000_000)
+            .filter { $0.file.category != .trash && !CleanupAnalyzer.isExcluded($0.path, excluded) }
         let box = ProgressBox()
         let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "Finding duplicates")
         Task {
             defer { ProcessInfo.processInfo.endActivity(activity) }
             let groups = await Task.detached(priority: .userInitiated) {
-                DuplicateFinder.find(in: items, minSize: minSize, progress: { p, name in
+                DuplicateFinder.find(candidates, progress: { p, name in
                     guard box.shouldReport(p) else { return }
                     Task { @MainActor in self.dupProgress = p; self.dupStatus = name }
                 }, isCancelled: { token.isCancelled })
             }.value
             duplicates = groups
             dupRunning = false
+            settle() // drops files that were deleted meanwhile
             dupSearched = true
         }
     }

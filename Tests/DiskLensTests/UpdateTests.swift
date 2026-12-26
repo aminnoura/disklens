@@ -154,6 +154,21 @@ final class UpdateTests: XCTestCase {
         XCTAssertTrue(r.root.descendant(atPath: root.path + "/Movies/a.mp4") === file)
     }
 
+    func testRemovingItemsMatchesFullScan() throws {
+        try makeTree()
+        let r = fullScan(0)
+        for path in ["Movies/a.mp4", "Docs/deep", "Tiny.app", "Tool.app/Contents/Resources/r.car", "a/b"] {
+            r.remove(try XCTUnwrap(r.root.descendant(atPath: root.path + "/" + path)))
+            try fm.removeItem(at: root.appendingPathComponent(path))
+            let full = fullScan(0)
+            XCTAssertEqual(r.root.fileCount, full.root.fileCount, path)
+            XCTAssertEqual(r.root.dirCount, full.root.dirCount, path)
+            XCTAssertEqual(r.stats.fileCount, full.stats.fileCount, path)
+            XCTAssertEqual(r.stats.byCategory, full.stats.byCategory, path)
+            XCTAssertEqual(r.stats.byExt, full.stats.byExt, path)
+        }
+    }
+
     func testHardLinksAreStillCountedOnce() async throws {
         try write("one/f.bin", 600_000)
         try write("two/other.bin", 50_000)

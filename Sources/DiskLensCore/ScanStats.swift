@@ -145,10 +145,11 @@ public final class ScanResult: @unchecked Sendable {
         guard let parent = node.parent else { return }
         if let i = parent.children.firstIndex(where: { $0 === node }) { parent.children.remove(at: i) }
         let dirDelta = node.dirCount + (node.isDirectory ? 1 : 0)
+        let fileDelta = node.isDirectory ? node.fileCount : 1
         var a: FileNode? = parent
         while let n = a {
             n.size -= node.size; n.logicalSize -= node.logicalSize
-            n.fileCount -= node.fileCount; n.dirCount -= dirDelta
+            n.fileCount -= fileDelta; n.dirCount -= dirDelta
             n.refreshIncomplete()
             a = n.parent
         }
@@ -175,7 +176,7 @@ public final class ScanResult: @unchecked Sendable {
             stats.subtract(node.category, ext: nil, age: nil, size: node.size - s, logical: node.logicalSize - l,
                            count: max(0, Int(node.fileCount) - c))
         }
-        stats.fileCount = max(0, stats.fileCount - Int(node.fileCount))
+        stats.fileCount = max(0, stats.fileCount - Int(fileDelta))
         stats.dirCount = max(0, stats.dirCount - Int(dirDelta))
         stats.dropPaths(under: node.path)
         node.parent = nil

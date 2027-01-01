@@ -129,6 +129,7 @@ final class AppModel {
     var phoneJob: PhoneJob?
     var phoneApps: [PhoneApp] = []
     var phoneAppsProblem: String?
+    var uninstallRequest: UninstallRequest?
     var isLoadingPhoneApps = false
     /// The phone `phoneApps` is about.
     @ObservationIgnored var phoneAppsRoot = ""

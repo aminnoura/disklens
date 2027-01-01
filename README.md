@@ -54,7 +54,7 @@ DiskLens can show what uses space in a phone's shared storage and on its SD card
 2. On the phone, turn on **USB debugging** in Developer options.
 3. Connect the phone, unlock it and allow debugging for this Mac. Then choose it in the disk menu.
 
-- Android doesn't let other programs list the files inside apps, so their space shows as "Apps, app data and system". **Apps** lists the size of each app, as last measured by Android.
+- Android doesn't let other programs list the files inside apps, so their space shows as "Apps, app data and system". **Apps** lists the size of each app, as last measured by Android, and can uninstall those you added yourself, including their data.
 - Phones have no Trash that DiskLens can use, so deleting is permanent. **Copy to Mac, Then Delete** compares every copy with its original first and keeps files that don't match.
 - Copying never replaces existing files.
 - Android's own folders, such as DCIM and Download, can't be deleted or renamed, only what's in them.

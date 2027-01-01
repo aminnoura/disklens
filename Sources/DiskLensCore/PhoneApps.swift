@@ -74,6 +74,25 @@ public enum PhoneApps {
         return (measured + others).sorted { ($1.total, $0.id) < ($0.total, $1.id) }
     }
 
+    // MARK: Uninstalling
+
+    static func isValid(id: String) -> Bool {
+        !id.isEmpty && !id.hasPrefix(".") && id.utf8.allSatisfy { b in
+            (97...122).contains(b | 32) || (48...57).contains(b) || b == UInt8(ascii: ".") || b == UInt8(ascii: "_")
+        }
+    }
+
+    /// Uninstalls an app and everything it stored, for the phone's main user. Apps that came with the phone are refused. Blocks.
+    public static func uninstall(_ id: String, adb: ADB, serial: String) throws {
+        guard isValid(id: id) else { throw PhoneError.failed("This isn't a valid app.") }
+        let script = "if pm list packages -3 --user 0 | grep -Fqx 'package:\(id)'; then pm uninstall --user 0 '\(id)' 2>&1; "
+            + "else echo 'It is no longer installed, or came with the phone.'; fi; echo '#end'"
+        // Large apps take a while to remove.
+        guard let out = adb.run(["-s", serial, "shell", "-n", "-T", script], timeout: 120), out.contains("#end") else { throw PhoneError.interrupted }
+        let lines = out.split(whereSeparator: \.isNewline).filter { $0 != "#end" }
+        guard lines.contains("Success") else { throw PhoneError.failed(lines.last.map(String.init) ?? "The phone refused to uninstall this app.") }
+    }
+
     // MARK: Names
 
     private static let known: [String: String] = [

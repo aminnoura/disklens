@@ -27,6 +27,7 @@ struct ContentView: View {
         .navigationTitle(model.result == nil ? "DiskLens" : model.scanRootName)
         .navigationSubtitle(subtitle)
         .sheet(item: $model.trashRequest) { req in TrashConfirmSheet(request: req) }
+        .sheet(item: $model.uninstallRequest) { UninstallSheet(request: $0) }
         .quickLookPreview($model.quickLookURL)
         .overlay(alignment: .bottom) { ToastView() }
         .overlay(alignment: .top) {

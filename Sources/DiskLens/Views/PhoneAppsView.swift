@@ -64,6 +64,15 @@ struct PhoneAppsView: View {
             .width(min: 140, ideal: 280)
         }
         .tableStyle(.inset(alternatesRowBackgrounds: true))
+        .contextMenu(forSelectionType: PhoneApp.ID.self) { ids in
+            let apps = rows.filter { ids.contains($0.id) }
+            Button("Copy Package Name") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(apps.map(\.id).joined(separator: "\n"), forType: .string)
+            }
+            Divider()
+            Button("Uninstall…", role: .destructive) { model.requestUninstall(apps) }.disabled(apps.allSatisfy(\.isSystem))
+        }
     }
 
     private func size(_ app: PhoneApp, _ bytes: Int64) -> some View {
@@ -76,7 +85,13 @@ struct PhoneAppsView: View {
         return HStack {
             Text("\(rows.count.formatted()) apps · \(model.bytes(rows.reduce(0) { $0 + $1.total }))")
             Spacer()
-            if !picked.isEmpty { Text("\(picked.count) selected · \(model.bytes(picked.reduce(0) { $0 + $1.total }))") }
+            if !picked.isEmpty {
+                Text("\(picked.count) selected · \(model.bytes(picked.reduce(0) { $0 + $1.total }))")
+                Button(role: .destructive) { model.requestUninstall(picked) } label: { Label("Uninstall…", systemImage: "trash") }
+                    .labelStyle(.titleAndIcon).controlSize(.small).tint(.red)
+                    .disabled(picked.allSatisfy(\.isSystem))
+                    .help("Apps that came with the phone can't be uninstalled")
+            }
         }
         .font(.callout).monospacedDigit()
         .padding(.horizontal, 12).padding(.vertical, 6)
@@ -88,5 +103,46 @@ struct PhoneAppsView: View {
                 && (search.isEmpty || a.name.localizedCaseInsensitiveContains(search) || a.id.localizedCaseInsensitiveContains(search))
         }
         .sorted(using: sortOrder)
+    }
+}
+
+/// Lists what is about to be uninstalled.
+struct UninstallSheet: View {
+    @Environment(AppModel.self) private var model
+    let request: UninstallRequest
+
+    var body: some View {
+        let n = request.apps.count
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Image(systemName: "trash.circle.fill").font(.system(size: 40)).foregroundStyle(.red)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Uninstall \(n) app\(n == 1 ? "" : "s") from \(request.phone.name)?").font(.title3.weight(.semibold))
+                    Text("About \(model.bytes(request.total))").foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
+            List(request.apps) { a in
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(a.name)
+                        Text(a.id).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer()
+                    Text(a.isMeasured ? model.bytes(a.total) : "Not measured yet").monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            .frame(minHeight: 120, maxHeight: 320)
+            Label("This also deletes what the app\(n == 1 ? "" : "s") stored on the phone, such as chats, downloads and sign-ins. It can't be undone.", systemImage: "exclamationmark.triangle.fill")
+                .font(.callout).foregroundStyle(.orange)
+            Text("Some names are guesses, so check the package name below each one.")
+                .font(.callout).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { model.uninstallRequest = nil }.keyboardShortcut(.cancelAction)
+                Button("Uninstall", role: .destructive) { model.uninstall(request) }.tint(.red)
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
     }
 }

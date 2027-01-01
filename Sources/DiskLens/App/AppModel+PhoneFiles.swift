@@ -23,6 +23,14 @@ struct NamePrompt: Identifiable {
     let phone: PhoneStorage
 }
 
+/// Apps waiting for the user to confirm that they should go.
+struct UninstallRequest: Identifiable {
+    let id = UUID()
+    let apps: [PhoneApp]
+    let phone: PhoneStorage
+    var total: Int64 { apps.reduce(0) { $0 + $1.total } }
+}
+
 /// Changing files on a phone.
 extension AppModel {
     /// The phone on screen, if it can be reached and isn't busy.
@@ -209,6 +217,37 @@ extension AppModel {
             toast = Toast(text: "Deleted \(plural(removed.count)) from the phone · \(bytes(removed.reduce(0) { $0 + $1.size }))")
             // Shown right away. The scan that follows checks it.
             if result?.rootPath == phone.root { await applyRemoval(removed) }
+        }
+    }
+
+    // MARK: Uninstalling
+
+    func requestUninstall(_ apps: [PhoneApp]) {
+        let allowed = apps.filter { !$0.isSystem }
+        guard let phone = phoneForChanges() else { return }
+        guard !allowed.isEmpty else { notice = "Apps that came with the phone can't be uninstalled from here."; return }
+        uninstallRequest = UninstallRequest(apps: allowed, phone: phone)
+    }
+
+    func uninstall(_ request: UninstallRequest) {
+        uninstallRequest = nil
+        let apps = request.apps, serial = request.phone.serial
+        runPhoneJob("Uninstalling", on: request.phone) { files, job in
+            var outcomes: [PhoneFiles.Outcome] = []
+            for (i, app) in apps.enumerated() {
+                Task { @MainActor in job.fraction = Double(i) / Double(apps.count); job.detail = app.name }
+                if job.token.isCancelled { outcomes.append(.init(path: app.id, error: "Stopped.")); continue }
+                do {
+                    try PhoneApps.uninstall(app.id, adb: files.adb, serial: serial)
+                    outcomes.append(.init(path: app.id))
+                } catch { outcomes.append(.init(path: app.id, error: error.localizedDescription)) }
+            }
+            return PhoneResult(outcomes: outcomes)
+        } finished: { [weak self] r in
+            guard let self else { return }
+            let n = r.outcomes.filter { $0.error == nil }.count
+            if n > 0 { toast = Toast(text: "Uninstalled \(n) app\(n == 1 ? "" : "s")") }
+            await loadPhoneApps()
         }
     }
 

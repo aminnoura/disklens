@@ -115,4 +115,26 @@ final class PhoneFilesTests: XCTestCase {
         XCTAssertEqual(names("phone/Mine"), ["f"])
         XCTAssertThrowsError(try files.deleteCopied(phone + "/DCIM", copy: mac))
     }
+
+    func testUninstalling() throws {
+        let adb = temp.appendingPathComponent("adb-apps"), log = temp.appendingPathComponent("log")
+        // Only notes what it was asked to do.
+        try """
+        #!/bin/bash
+        pm() {
+          if [ "$1" = list ]; then echo package:com.a.one; echo package:com.a.stuck; return; fi
+          echo "$@" >> '\(log.path)'
+          [ "$4" = com.a.stuck ] && echo 'Failure [DELETE_FAILED_DEVICE_POLICY_MANAGER]' || echo Success
+        }
+        eval "$6"
+        """.write(to: adb, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: adb.path)
+        let tool = ADB(url: adb)
+        try PhoneApps.uninstall("com.a.one", adb: tool, serial: "S1")
+        for id in ["com.a.stuck", "com.a", "com.a.system", "com-a-one"] {
+            XCTAssertThrowsError(try PhoneApps.uninstall(id, adb: tool, serial: "S1"), id)
+        }
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "uninstall --user 0 com.a.one\nuninstall --user 0 com.a.stuck\n")
+        for id in ["", "-k", ".a", "a b", "a'b", "a;b", "a\nb", "é.a"] { XCTAssertFalse(PhoneApps.isValid(id: id), id) }
+    }
 }

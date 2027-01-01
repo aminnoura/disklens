@@ -178,4 +178,48 @@ final class AndroidTests: XCTestCase {
         XCTAssertNil(files.delete([run])[0].error)
         XCTAssertEqual(list(), before)
     }
+
+    func testApps() throws {
+        let text = """
+        #installed
+        package:com.sec.thing
+        package:com.whatsapp
+        package:de.example.photoEditor
+        #user
+        package:com.whatsapp
+        package:de.example.photoEditor
+        #disabled
+        package:com.sec.thing
+        #sizes
+        Latency: 3ms [512B Data Write]
+        App Size: 600
+        Package Names: ["com.sec.thing","com.whatsapp","de.example.photoEditor","com.was.removed"]
+        App Sizes: [100,200,300,9]
+        App Data Sizes: [0,5000,10,9]
+        Cache Sizes: [0,1000,0,0]
+        #end
+        """
+        let apps = try PhoneApps.parse(text)
+        XCTAssertEqual(apps.map(\.id), ["com.whatsapp", "de.example.photoEditor", "com.sec.thing"])
+        XCTAssertEqual(apps.map(\.name), ["WhatsApp", "Example Photo Editor", "Samsung Thing"])
+        XCTAssertEqual(apps.map(\.total), [5200, 310, 100])
+        XCTAssertEqual(apps.map(\.isSystem), [false, false, true])
+        XCTAssertEqual(apps.map(\.isDisabled), [false, false, true])
+        let new = try PhoneApps.parse(text.replacingOccurrences(of: "#disabled", with: "package:com.new.game\n#disabled"))
+        XCTAssertEqual(new.filter { !$0.isMeasured }.map(\.id), ["com.new.game"])
+        // Sizes that can't be matched to names must not be shown.
+        XCTAssertThrowsError(try PhoneApps.parse(text.replacingOccurrences(of: "[0,1000,0,0]", with: "[0,1000]")))
+        XCTAssertThrowsError(try PhoneApps.parse(text.replacingOccurrences(of: "#end", with: ""))) { XCTAssertEqual($0 as? PhoneError, .interrupted) }
+    }
+
+    func testRealPhoneApps() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["DISKLENS_PHONE"] != nil)
+        let adb = try XCTUnwrap(ADB.find())
+        let phone = try XCTUnwrap(adb.connections()?.first(where: \.isReady))
+        let apps = try PhoneApps.load(adb: adb, serial: phone.serial)
+        func gb(_ f: (PhoneApp) -> Int64) -> String { String(format: "%.1f", Double(apps.reduce(0) { $0 + f($1) }) / 1e9) }
+        print("apps: \(apps.count), \(apps.filter { !$0.isSystem }.count) installed by the user; GB app \(gb(\.appSize)) data \(gb(\.dataSize)) cache \(gb(\.cacheSize))")
+        if ProcessInfo.processInfo.environment["DISKLENS_NAMES"] != nil { for a in apps.filter({ !$0.isSystem }) { print("name: \(a.name) = \(a.id)\(a.isMeasured ? "" : " (not measured)")") } }
+        XCTAssertTrue(apps.contains { !$0.isSystem && $0.total > 0 })
+    }
 }

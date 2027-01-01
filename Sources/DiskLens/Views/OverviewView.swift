@@ -58,7 +58,7 @@ struct OverviewView: View {
         var rest = max(0, v.used - scanned)
         if model.isPhone {
             out.append(CapacitySegment(id: "unaccounted", title: "Apps, app data and system", bytes: rest, color: Palette.unaccounted,
-                                       note: "Android doesn't let other programs list the files inside apps. This also covers Secure Folder and other users of the phone."))
+                                       note: "Android doesn't let other programs list the files inside apps. Apps in the sidebar shows how much each one uses. This also covers Secure Folder and other users of the phone."))
         } else if model.scanIsWholeVolume {
             // Volumes that share the disk but aren't part of the scan (Preboot, Recovery, VM swap…), measured by diskutil.
             let others = model.containerVolumes.filter { !$0.isScanned }

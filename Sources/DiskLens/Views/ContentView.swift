@@ -81,6 +81,7 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if model.sidebar == .cleanup { CleanupView() } else { DuplicatesView() }
             case .emptyFolders: EmptyFoldersView()
+            case .phoneApps: PhoneAppsView()
             }
         } else if !model.isScanning {
             WelcomeView()
@@ -101,6 +102,7 @@ struct SidebarView: View {
             Section(model.isPhone ? "Phone" : "Disk") {
                 Label("Overview", systemImage: model.isPhone ? "candybarphone" : "internaldrive").tag(SidebarItem.overview)
                 Label("Explore", systemImage: "chart.pie").tag(SidebarItem.explore)
+                if model.isPhone { Label("Apps", systemImage: "app.badge").tag(SidebarItem.phoneApps) }
             }
             if let r = model.result {
                 Section("Categories") {

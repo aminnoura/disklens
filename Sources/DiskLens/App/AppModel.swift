@@ -4,7 +4,7 @@ import DiskLensCore
 
 enum SidebarItem: Hashable {
     case overview, explore, category(FileCategory)
-    case largestFiles, largestFolders, oldLarge, duplicates, cleanup, emptyFolders
+    case largestFiles, largestFolders, oldLarge, duplicates, cleanup, emptyFolders, phoneApps
 }
 
 enum ExploreMode: String, CaseIterable, Identifiable {
@@ -127,6 +127,11 @@ final class AppModel {
     var hasADB = false
     @ObservationIgnored var isLookingForPhones = false
     var phoneJob: PhoneJob?
+    var phoneApps: [PhoneApp] = []
+    var phoneAppsProblem: String?
+    var isLoadingPhoneApps = false
+    /// The phone `phoneApps` is about.
+    @ObservationIgnored var phoneAppsRoot = ""
     @ObservationIgnored var phoneChangedDuringScan: String?
     var namePrompt: NamePrompt?
     var nameText = ""
@@ -228,6 +233,7 @@ final class AppModel {
             case "cleanup": sidebar = .cleanup
             case "duplicates": sidebar = .duplicates
             case "empty": sidebar = .emptyFolders
+            case "apps": sidebar = .phoneApps
             case let s where s.hasPrefix("category:"):
                 if let c = FileCategory.allCases.first(where: { $0.title.lowercased().hasPrefix(s.dropFirst(9).lowercased()) }) { sidebar = .category(c) }
             default: break
@@ -452,6 +458,7 @@ final class AppModel {
         index = idx ?? ScanIndex(root: r.root)
         fromCache = cached
         scanRoot = r.rootPath
+        if !isPhone, sidebar == .phoneApps { sidebar = .overview }
         volume = volumeInfo(for: r.rootPath)
         duplicates = []
         dupSearched = false

@@ -86,6 +86,31 @@ extension AppModel {
         }
     }
 
+    func loadPhoneApps() async {
+        let root = scanRoot
+        guard isPhone, !isLoadingPhoneApps else { return }
+        if phoneAppsRoot != root { phoneApps = []; phoneAppsRoot = root }
+        phoneAppsProblem = nil
+        guard let phone = phone(for: root) else {
+            phoneAppsProblem = "\(phoneName(root)) isn't connected. Connect it with a cable and unlock it."
+            return
+        }
+        isLoadingPhoneApps = true
+        let outcome = await Self.blocking { () -> Result<[PhoneApp], Error> in
+            Result {
+                guard let adb = ADB.find() else { throw PhoneError.toolMissing }
+                return try PhoneApps.load(adb: adb, serial: phone.serial)
+            }
+        }
+        isLoadingPhoneApps = false
+        // Another phone may have been opened meanwhile.
+        guard scanRoot == root else { await loadPhoneApps(); return }
+        switch outcome {
+        case .success(let apps): phoneApps = apps
+        case .failure(let error): phoneAppsProblem = error.localizedDescription
+        }
+    }
+
     func showPhoneHelp() {
         notice = """
         To see what uses space on an Android phone:

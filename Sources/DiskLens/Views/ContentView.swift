@@ -63,8 +63,12 @@ struct ContentView: View {
             case .largestFiles: LargestFilesView()
             case .largestFolders: LargestFoldersView()
             case .oldLarge: OldLargeView()
-            case .duplicates: DuplicatesView()
-            case .cleanup: CleanupView()
+            case .duplicates, .cleanup:
+                if model.isPhone {
+                    ContentUnavailableView("Not Available for Phones Yet", systemImage: "candybarphone",
+                                           description: Text("Duplicates and cleanup suggestions only work for disks and folders on this Mac."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if model.sidebar == .cleanup { CleanupView() } else { DuplicatesView() }
             case .emptyFolders: EmptyFoldersView()
             }
         } else if !model.isScanning {
@@ -83,8 +87,8 @@ struct SidebarView: View {
     var body: some View {
         @Bindable var model = model
         List(selection: $model.sidebar) {
-            Section("Disk") {
-                Label("Overview", systemImage: "internaldrive").tag(SidebarItem.overview)
+            Section(model.isPhone ? "Phone" : "Disk") {
+                Label("Overview", systemImage: model.isPhone ? "candybarphone" : "internaldrive").tag(SidebarItem.overview)
                 Label("Explore", systemImage: "chart.pie").tag(SidebarItem.explore)
             }
             if let r = model.result {
@@ -103,20 +107,22 @@ struct SidebarView: View {
                 Label("Largest Files", systemImage: "doc.badge.arrow.up").tag(SidebarItem.largestFiles)
                 Label("Largest Folders", systemImage: "folder.badge.plus").tag(SidebarItem.largestFolders)
                 Label("Old & Large", systemImage: "clock.badge.exclamationmark").tag(SidebarItem.oldLarge)
-                HStack {
-                    Label("Cleanup Suggestions", systemImage: "sparkles")
-                    Spacer()
-                    let total = model.cleanup.reduce(Int64(0)) { $0 + $1.total }
-                    if total > 0 { Text(model.bytes(total)).font(.caption).monospacedDigit().foregroundStyle(.secondary) }
+                if !model.isPhone {
+                    HStack {
+                        Label("Cleanup Suggestions", systemImage: "sparkles")
+                        Spacer()
+                        let total = model.cleanup.reduce(Int64(0)) { $0 + $1.total }
+                        if total > 0 { Text(model.bytes(total)).font(.caption).monospacedDigit().foregroundStyle(.secondary) }
+                    }
+                    .tag(SidebarItem.cleanup)
+                    Label("Duplicates", systemImage: "doc.on.doc").tag(SidebarItem.duplicates)
                 }
-                .tag(SidebarItem.cleanup)
-                Label("Duplicates", systemImage: "doc.on.doc").tag(SidebarItem.duplicates)
                 Label("Empty Folders", systemImage: "folder").tag(SidebarItem.emptyFolders)
             }
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
-            if !model.hasFullDiskAccess {
+            if !model.hasFullDiskAccess && !model.isPhone {
                 Button { Permissions.openFullDiskAccessSettings() } label: {
                     Label("Grant Full Disk Access", systemImage: "lock.shield")
                         .frame(maxWidth: .infinity)
@@ -151,14 +157,25 @@ struct MainToolbar: ToolbarContent {
                         }
                     }
                 }
+                Section("Android Phones") {
+                    ForEach(model.phones) { p in
+                        Button { model.open(p.root) } label: {
+                            Label("\(p.name) — \(model.bytes(p.available)) free of \(model.bytes(p.total))", systemImage: p.isMain ? "candybarphone" : "sdcard")
+                        }
+                    }
+                    if model.phoneConnections.contains(where: { $0.state == "unauthorized" }) {
+                        Text("Allow USB debugging on your phone to see it here")
+                    }
+                    if model.phones.isEmpty { Button("Connect a Phone…") { model.showPhoneHelp() } }
+                }
                 Section("Folders") {
                     Button { model.open(NSHomeDirectory()) } label: { Label("Home Folder", systemImage: "house") }
                     Button { model.chooseFolderAndScan() } label: { Label("Choose Folder…", systemImage: "folder") }
                 }
                 Divider()
-                Button("Refresh Disk List") { model.refreshVolumes() }
+                Button("Refresh Disk List") { model.refreshVolumes(); Task { await model.refreshPhones(force: true) } }
             } label: {
-                Label(model.scanRootName, systemImage: "internaldrive")
+                Label(model.scanRootName, systemImage: model.isPhone ? "candybarphone" : "internaldrive")
                     .labelStyle(.titleAndIcon)
             }
             .help("Choose a disk or folder to scan")
@@ -301,6 +318,10 @@ struct WelcomeView: View {
                     .controlSize(.large)
                 Button { model.chooseFolderAndScan() } label: { Label("Choose Folder…", systemImage: "folder") }
                     .controlSize(.large)
+                ForEach(model.phones.filter(\.isMain)) { p in
+                    Button { model.open(p.root) } label: { Label("Scan \(p.name)", systemImage: "candybarphone") }
+                        .controlSize(.large)
+                }
             }
             if !model.hasFullDiskAccess {
                 GroupBox {

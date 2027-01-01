@@ -40,12 +40,12 @@ final class ProgressBox: @unchecked Sendable {
 @MainActor
 final class ScanJob {
     let root: String
-    let scanner: DiskScanner
+    let progress: ScanProgress
     /// Results so far. Nil while an existing complete result stays in use.
     var result: ScanResult?
     /// Changes not yet passed on to the lists.
     var changes = TreeChanges()
-    init(root: String, scanner: DiskScanner) { self.root = root; self.scanner = scanner }
+    init(root: String, progress: ScanProgress) { self.root = root; self.progress = progress }
 }
 
 /// Whether the results on screen are being kept up to date.
@@ -85,7 +85,7 @@ final class AppModel {
     var result: ScanResult?
     var index: ScanIndex?
     var fromCache = false
-    private(set) var scanJob: ScanJob?
+    var scanJob: ScanJob?
     var isScanning: Bool { scanJob != nil }
     /// The scan is adding to the results on screen.
     var isFillingIn: Bool { scanJob?.result.map { $0 === result } ?? false }
@@ -119,6 +119,13 @@ final class AppModel {
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var lastSave = Date.distantPast
+
+    // MARK: Phones
+
+    var phones: [PhoneStorage] = []
+    var phoneConnections: [PhoneConnection] = []
+    var hasADB = false
+    @ObservationIgnored var isLookingForPhones = false
 
     // MARK: Navigation
 
@@ -186,6 +193,7 @@ final class AppModel {
     var scanRootName: String {
         if scanRoot == "/" { return volumes.first(where: \.isRoot)?.name ?? "Macintosh HD" }
         if scanRoot == NSHomeDirectory() { return "Home (\(NSUserName()))" }
+        if isPhone { return phoneName(scanRoot) }
         return (scanRoot as NSString).lastPathComponent
     }
 
@@ -199,6 +207,7 @@ final class AppModel {
 
     func onLaunch() {
         watchDisks()
+        watchPhones()
         refreshVolumes()
         hasFullDiskAccess = Permissions.hasFullDiskAccess()
         applyAppearance()
@@ -233,7 +242,7 @@ final class AppModel {
 
     func refreshVolumes() {
         volumes = VolumeInfo.all()
-        volume = VolumeInfo.containing(scanRoot)
+        volume = volumeInfo(for: scanRoot)
     }
 
     func applyAppearance() {
@@ -269,7 +278,7 @@ final class AppModel {
     /// Loads a saved scan and brings it up to date. False if there is none.
     private func showSaved(_ root: String) async -> Bool {
         let before = result
-        busyMessage = "Opening \((root as NSString).lastPathComponent)…"
+        busyMessage = "Opening \(name(of: root))…"
         let loaded = await Task.detached(priority: .userInitiated) { () -> (ScanResult, ScanIndex)? in
             guard let r = ScanCache.load(root: root) else { return nil }
             return (r, ScanIndex(root: r.root))
@@ -303,22 +312,29 @@ final class AppModel {
         scanUsedBytes = nil
         isStopping = false
         scanStarted = Date()
-        let job = ScanJob(root: root, scanner: DiskScanner(rootPath: root, threshold: Int64(thresholdKB) * 1024, progress: p))
+        let job = ScanJob(root: root, progress: p)
         scanJob = job
         if result == nil { scanRoot = root }
         // Keep macOS from throttling (App Nap) while the window is in the background.
         let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Scanning disk")
         startTicker(p)
+        if PhoneStorage.isPhone(root: root) {
+            Task {
+                defer { ProcessInfo.processInfo.endActivity(activity) }
+                await scanPhone(job)
+            }
+            return
+        }
         loadUsedBytes(for: root)
+        let scanner = DiskScanner(rootPath: root, threshold: Int64(thresholdKB) * 1024, progress: p)
         Task {
             defer { ProcessInfo.processInfo.endActivity(activity) }
             // Complete results stay on screen, and up to date, until the new ones are ready.
-            if let result, result.rootPath == root, !isPartial { await scanBehind(job) } else { await scanInView(job) }
+            if let result, result.rootPath == root, !isPartial { await scanBehind(job, scanner) } else { await scanInView(job, scanner) }
         }
     }
 
-    private func scanBehind(_ job: ScanJob) async {
-        let scanner = job.scanner
+    private func scanBehind(_ job: ScanJob, _ scanner: DiskScanner) async {
         let (r, idx) = await Task.detached(priority: .userInitiated) { () -> (ScanResult, ScanIndex) in
             let r = await scanner.scan()
             return (r, ScanIndex(root: r.root))
@@ -328,8 +344,7 @@ final class AppModel {
         await finish(r, idx, isShown: result?.rootPath == r.rootPath)
     }
 
-    private func scanInView(_ job: ScanJob) async {
-        let scanner = job.scanner
+    private func scanInView(_ job: ScanJob, _ scanner: DiskScanner) async {
         var lastUpdate = Date()
         await scanner.scanInParts(begin: { r in
             job.result = r
@@ -359,7 +374,7 @@ final class AppModel {
         await finish(r, idx, isShown: isShown)
     }
 
-    private func finish(_ r: ScanResult, _ idx: ScanIndex, isShown: Bool) async {
+    func finish(_ r: ScanResult, _ idx: ScanIndex, isShown: Bool) async {
         if isShown {
             show(r, index: idx, fromCache: false)
             await save(r)
@@ -372,6 +387,7 @@ final class AppModel {
     func name(of root: String) -> String {
         if root == "/" { return volumes.first(where: \.isRoot)?.name ?? "Macintosh HD" }
         if root == NSHomeDirectory() { return "your home folder" }
+        if PhoneStorage.isPhone(root: root) { return phoneName(root) }
         return (root as NSString).lastPathComponent
     }
 
@@ -380,7 +396,7 @@ final class AppModel {
         var lastMeter = 0.0, lastLog = 0.0
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
-                guard let self, self.scanJob?.scanner.progress === p else { timer.invalidate(); return }
+                guard let self, self.scanJob?.progress === p else { timer.invalidate(); return }
                 self.progress = p.snapshot()
                 let now = ProcessInfo.processInfo.systemUptime
                 if now - lastMeter >= 1 {
@@ -399,12 +415,12 @@ final class AppModel {
 
     /// Progress can only be estimated when a whole volume is scanned.
     private func loadUsedBytes(for root: String) {
-        let token = scanJob?.scanner.progress
+        let token = scanJob?.progress
         DispatchQueue.global(qos: .userInitiated).async {
             guard let v = VolumeInfo.containing(root), root == v.path || (root == "/" && v.isRoot) else { return }
             let used = v.used
             DispatchQueue.main.async {
-                guard let token, self.scanJob?.scanner.progress === token else { return }
+                guard let token, self.scanJob?.progress === token else { return }
                 self.scanUsedBytes = used
             }
         }
@@ -412,7 +428,7 @@ final class AppModel {
 
     func cancelScan() {
         isStopping = true
-        scanJob?.scanner.progress.cancel()
+        scanJob?.progress.cancel()
     }
 
     func chooseFolderAndScan() {
@@ -431,7 +447,7 @@ final class AppModel {
         index = idx ?? ScanIndex(root: r.root)
         fromCache = cached
         scanRoot = r.rootPath
-        volume = VolumeInfo.containing(r.rootPath)
+        volume = volumeInfo(for: r.rootPath)
         duplicates = []
         dupSearched = false
         if isSamePlace {
@@ -619,7 +635,7 @@ final class AppModel {
             return files.count > 1 ? DuplicateGroup(fileSize: g.fileSize, files: files) : nil
         }
         revision += 1
-        volume = VolumeInfo.containing(result.rootPath)
+        volume = volumeInfo(for: result.rootPath)
         refreshCleanup()
     }
 
@@ -661,6 +677,7 @@ final class AppModel {
     func refreshContainer() {
         let path = scanRoot
         containerVolumes = [] // may belong to the previously scanned disk
+        guard !isPhone else { return }
         Task {
             let volumes = await Task.detached(priority: .utility) { APFSInfo.containerVolumes(for: path) }.value
             if path == scanRoot { containerVolumes = volumes }
@@ -668,18 +685,19 @@ final class AppModel {
     }
 
     func refreshCleanup() {
-        guard result != nil else { cleanup = []; return }
+        // The suggestions are about Mac folders.
+        guard result != nil, !isPhone else { cleanup = []; return }
         guard cleanupTask == nil else { return } // one is about to run
         cleanupTask = Task {
             // Changes often come in bursts.
             if !cleanup.isEmpty { try? await Task.sleep(for: .seconds(max(1, 20 * cleanupCost))) }
             cleanupTask = nil
-            guard let result, let index else { return }
+            guard let result, let index, !isPhone else { return }
             let opts = CleanupAnalyzer.Options(downloadsDays: downloadsDays, excluded: excludedPaths)
             let start = Date()
             let out = await readTree { CleanupAnalyzer.analyze(root: result.root, index: index, options: opts) }
             cleanupCost = Date().timeIntervalSince(start)
-            if self.result === result { cleanup = out }
+            if self.result === result, !isPhone { cleanup = out }
         }
     }
 
@@ -701,6 +719,8 @@ final class AppModel {
 
     func rescanAsync(_ node: FileNode) async {
         guard let result else { return }
+        // A phone lists everything in one go.
+        if isPhone { startScan(root: result.rootPath); return }
         var target = node.enclosingPackage ?? node
         if !target.isDirectory, let p = target.parent { target = p }
         if target.parent == nil { startScan(root: result.rootPath); return }
@@ -725,7 +745,7 @@ final class AppModel {
 
     /// Reads the given folders again, without their subfolders.
     private func refresh(folders paths: Set<String>) async {
-        guard let result else { return }
+        guard let result, !isPhone else { return }
         guard result.isExact else {
             for n in result.folders(holding: paths) { await rescanAsync(n) }
             return
@@ -785,6 +805,7 @@ final class AppModel {
 
     func requestTrash(items: [TrashItem]) {
         guard !items.isEmpty else { return }
+        guard !isPhone else { notice = "DiskLens can't delete files on a phone yet."; return }
         let blocked = items.filter { FileActions.isProtected($0.url.path) }
         let allowed = FileActions.outermost(items.filter { !FileActions.isProtected($0.url.path) })
         if !blocked.isEmpty {
@@ -889,7 +910,7 @@ final class AppModel {
     // MARK: Duplicates
 
     func findDuplicates() {
-        guard let index, !dupRunning else { return }
+        guard let index, !dupRunning, !isPhone else { return }
         dupRunning = true
         dupProgress = 0
         dupStatus = "Comparing sizes…"
@@ -926,6 +947,11 @@ final class AppModel {
     }
 
     func quickLook(_ node: FileNode?) {
-        quickLookURL = node?.url
+        quickLookURL = isPhone ? nil : node?.url
+    }
+
+    func openFile(_ node: FileNode) {
+        guard !isPhone else { toast = Toast(text: "Files on a phone can't be opened from here yet"); return }
+        FileActions.open(node.url)
     }
 }

@@ -9,8 +9,8 @@ struct NodeMenu: View {
 
     var body: some View {
         if let n = nodes.first {
-            if nodes.count == 1 {
-                Button("Open") { FileActions.open(n.url) }
+            if nodes.count == 1 && !model.isPhone {
+                Button("Open") { model.openFile(n) }
                 Menu("Open With") {
                     ForEach(FileActions.applications(for: n.url), id: \.self) { app in
                         Button(FileManager.default.displayName(atPath: app.path)) { FileActions.open(n.url, with: app) }
@@ -18,7 +18,7 @@ struct NodeMenu: View {
                 }
                 Button("Quick Look") { model.quickLook(n) }
             }
-            Button("Reveal in Finder") { FileActions.reveal(nodes.map(\.url)) }
+            if !model.isPhone { Button("Reveal in Finder") { FileActions.reveal(nodes.map(\.url)) } }
             Button(nodes.count == 1 ? "Copy Path" : "Copy \(nodes.count) Paths") { FileActions.copyPaths(nodes.map(\.url)) }
             Divider()
             if nodes.count == 1 {
@@ -26,10 +26,12 @@ struct NodeMenu: View {
                 if let p = n.parent, let onFilterLocation {
                     Button("Only Show Files in “\(p.name)”") { onFilterLocation(p) }
                 }
-                if n.isDirectory { Button("Rescan Folder") { model.rescan(n) } }
-                Divider()
+                if n.isDirectory && !model.isPhone { Button("Rescan Folder") { model.rescan(n) } }
             }
-            Button("Move to Trash…", role: .destructive) { model.requestTrash(nodes) }
+            if !model.isPhone {
+                if nodes.count == 1 { Divider() }
+                Button("Move to Trash…", role: .destructive) { model.requestTrash(nodes) }
+            }
         }
     }
 }
@@ -164,7 +166,7 @@ struct FileListView: View {
         .contextMenu(forSelectionType: FileNode.ID.self) { ids in
             NodeMenu(nodes: rows.filter { ids.contains($0.id) }, onFilterLocation: { filter.location = $0 })
         } primaryAction: { ids in
-            for n in rows where ids.contains(n.id) { FileActions.open(n.url) }
+            for n in rows where ids.contains(n.id) { model.openFile(n) }
         }
         .onKeyPress(.space) {
             guard let first = selectedNodes.first else { return .ignored }
@@ -197,6 +199,8 @@ struct FileListView: View {
             Spacer()
             if !sel.isEmpty {
                 Text("\(sel.count) selected · \(model.bytes(selSize))").monospacedDigit()
+            }
+            if !sel.isEmpty && !model.isPhone {
                 Button { FileActions.reveal(sel.map(\.url)) } label: { Label("Reveal", systemImage: "folder") }
                 Button { model.quickLook(sel.first) } label: { Label("Quick Look", systemImage: "eye") }
                 Button(role: .destructive) { model.requestTrash(sel) } label: {

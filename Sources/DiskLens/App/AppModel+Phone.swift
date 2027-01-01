@@ -1,0 +1,103 @@
+import SwiftUI
+import DiskLensCore
+
+/// Android phones, connected through Google's adb tool. They can only be looked at for now.
+extension AppModel {
+    /// The results on screen are from a phone, so nothing that works on Mac files applies to them.
+    var isPhone: Bool { PhoneStorage.isPhone(root: scanRoot) }
+
+    func phone(for root: String) -> PhoneStorage? { phones.first { $0.root == root } }
+
+    func volumeInfo(for root: String) -> VolumeInfo? {
+        PhoneStorage.isPhone(root: root) ? phone(for: root)?.volume : VolumeInfo.containing(root)
+    }
+
+    /// Phones can be gone when their saved scan is still on screen, so names are remembered.
+    func phoneName(_ root: String) -> String {
+        phone(for: root)?.name ?? (UserDefaults.standard.dictionary(forKey: "phoneNames")?[root] as? String) ?? "Android phone"
+    }
+
+    /// Looks for phones while the app is in front, which takes a few milliseconds each time.
+    func watchPhones() {
+        Task {
+            while !Task.isCancelled {
+                if NSApp.isActive { await refreshPhones() }
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+
+    func refreshPhones(force: Bool = false) async {
+        while isLookingForPhones {
+            guard force else { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        isLookingForPhones = true
+        defer { isLookingForPhones = false }
+        let known = force ? nil : phoneConnections
+        let found = await Self.blocking { () -> (hasTool: Bool, connections: [PhoneConnection], storages: [PhoneStorage]?) in
+            guard let adb = ADB.find() else { return (false, [], []) }
+            guard let connections = adb.connections() else { return (true, known ?? [], nil) }
+            if connections == known { return (true, connections, nil) }
+            return (true, connections, connections.filter(\.isReady).flatMap { adb.storages(of: $0.serial) })
+        }
+        hasADB = found.hasTool
+        guard let storages = found.storages else { return }
+        // A phone that is ready but gave no answer is asked again next time.
+        let answered = Set(storages.map(\.serial))
+        phoneConnections = found.connections.filter { !$0.isReady || answered.contains($0.serial) }
+        guard storages != phones else { return }
+        phones = storages
+        var names = UserDefaults.standard.dictionary(forKey: "phoneNames") ?? [:]
+        for s in storages { names[s.root] = s.name }
+        UserDefaults.standard.set(names, forKey: "phoneNames")
+        if isPhone { volume = volumeInfo(for: scanRoot) }
+    }
+
+    func scanPhone(_ job: ScanJob) async {
+        let before = result
+        let threshold = Int64(thresholdKB) * 1024
+        await refreshPhones(force: true) // for the current free space
+        guard let storage = phone(for: job.root) else {
+            scanJob = nil
+            notice = "\(phoneName(job.root)) isn't connected. Connect it with a cable, unlock it, and check that USB debugging is on."
+            return
+        }
+        let outcome = await Self.blocking { () -> Result<(ScanResult, ScanIndex)?, Error> in
+            Result {
+                guard let adb = ADB.find() else { throw PhoneError.toolMissing }
+                let scanner = AndroidScanner(adb: adb, storage: storage, threshold: threshold, progress: job.progress)
+                return try scanner.scanSync().map { ($0, ScanIndex(root: $0.root)) }
+            }
+        }
+        scanJob = nil
+        switch outcome {
+        case .success(let (r, index)?):
+            // Shown right away, unless something else was opened in the meantime.
+            await finish(r, index, isShown: result === before || result?.rootPath == r.rootPath)
+        case .success(nil):
+            toast = Toast(text: "Scan stopped. Nothing was changed.")
+        case .failure(let error):
+            notice = "\(storage.name) couldn't be scanned.\n\n\(error.localizedDescription)"
+        }
+    }
+
+    func showPhoneHelp() {
+        notice = """
+        To see what uses space on an Android phone:
+
+        1. Install Google's Android Platform Tools (adb) on this Mac\(hasADB ? ", which is done" : ", for example with “brew install android-platform-tools”").
+        2. On the phone, open Settings › About phone and tap the build number seven times. Then turn on USB debugging in Developer options.
+        3. Connect the phone with a cable, unlock it and allow USB debugging for this Mac.
+
+        The phone then appears in the disk menu. DiskLens only reads it and doesn't change anything on it.
+        """
+    }
+
+    /// Runs work that waits for another program, away from Swift's shared threads.
+    private static func blocking<T>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { c in
+            DispatchQueue.global(qos: .userInitiated).async { c.resume(returning: work()) }
+        }
+    }
+}

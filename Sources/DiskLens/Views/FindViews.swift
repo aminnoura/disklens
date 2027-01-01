@@ -333,7 +333,7 @@ struct EmptyFoldersView: View {
             PageHeader(title: "Empty Folders", symbol: "folder",
                        subtitle: "Folders with nothing inside (or only a .DS_Store file). They take almost no space but add clutter.")
             HStack {
-                Toggle("Include Library, hidden and system folders", isOn: $includeSystem)
+                Toggle(model.isPhone ? "Include app and hidden folders" : "Include Library, hidden and system folders", isOn: $includeSystem)
                 Spacer()
                 Text("\(rows.count.formatted()) folders").foregroundStyle(.secondary)
                 Button("Select All") { selection = Set(rows.map(\.id)) }
@@ -351,23 +351,29 @@ struct EmptyFoldersView: View {
                 }
             }
             .contextMenu(forSelectionType: String.self) { ids in
-                Button("Reveal in Finder") { FileActions.reveal(ids.map { URL(fileURLWithPath: $0) }) }
-                Button("Move to Trash…", role: .destructive) { model.requestTrash(items: ids.map { TrashItem(path: $0) }) }
+                if model.isPhone {
+                    Button("Copy Path") { FileActions.copyPaths(ids.map { URL(fileURLWithPath: $0) }) }
+                } else {
+                    Button("Reveal in Finder") { FileActions.reveal(ids.map { URL(fileURLWithPath: $0) }) }
+                    Button("Move to Trash…", role: .destructive) { model.requestTrash(items: ids.map { TrashItem(path: $0) }) }
+                }
             } primaryAction: { ids in
-                FileActions.reveal(ids.map { URL(fileURLWithPath: $0) })
+                if !model.isPhone { FileActions.reveal(ids.map { URL(fileURLWithPath: $0) }) }
             }
-            Divider()
-            HStack {
-                Spacer()
-                Text("\(selection.count) selected")
-                Button(role: .destructive) {
-                    model.requestTrash(items: selection.map { TrashItem(path: $0) })
-                    selection = []
-                } label: { Label("Move to Trash…", systemImage: "trash") }
-                    .disabled(selection.isEmpty)
-                    .tint(.red)
+            if !model.isPhone {
+                Divider()
+                HStack {
+                    Spacer()
+                    Text("\(selection.count) selected")
+                    Button(role: .destructive) {
+                        model.requestTrash(items: selection.map { TrashItem(path: $0) })
+                        selection = []
+                    } label: { Label("Move to Trash…", systemImage: "trash") }
+                        .disabled(selection.isEmpty)
+                        .tint(.red)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
         }
     }
 
@@ -377,6 +383,7 @@ struct EmptyFoldersView: View {
         return all.filter { p in
             if FileActions.isProtected(p) { return false }
             if includeSystem { return true }
+            if model.isPhone { return !p.contains("/Android/") && !p.contains("/.") }
             return p.hasPrefix(home + "/") && !p.hasPrefix(home + "/Library/") && !p.contains("/.")
         }
         .sorted()

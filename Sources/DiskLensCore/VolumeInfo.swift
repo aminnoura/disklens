@@ -48,6 +48,13 @@ public struct VolumeInfo: Identifiable, Hashable, Sendable {
         isNetwork = !(v.volumeIsLocal ?? true)
     }
 
+    /// Storage that isn't mounted on the Mac, such as a phone's.
+    init(name: String, path: String, total: Int64, available: Int64, format: String) {
+        self.name = name; self.path = path; self.total = total; self.format = format
+        self.available = available; availableImportant = available
+        isInternal = false; isRemovable = true; isRoot = false; isNetwork = false
+    }
+
     /// All user-visible mounted volumes, boot volume first.
     public static func all() -> [VolumeInfo] {
         let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []

@@ -56,6 +56,7 @@ struct AppCommands: Commands {
             Divider()
             Button("Move Selection to Trash…") { model.requestTrash(model.currentSelection) }
                 .keyboardShortcut(.delete, modifiers: .command)
+                .disabled(model.isPhone)
             Button("Undo Last Move to Trash") { model.undoTrash() }
                 .keyboardShortcut("z", modifiers: [.command, .option])
             Button("Quick Look Selection") { model.quickLook(model.currentSelection.first) }

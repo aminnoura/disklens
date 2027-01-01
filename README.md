@@ -20,6 +20,7 @@ Requires macOS 14 or later, on Apple Silicon or Intel. Releases are signed and n
 - **Duplicates**, compared by content (SHA-256), not by name
 - **Cleanup suggestions** for caches, build folders, old downloads, simulators and more, each labelled by risk
 - **Empty folders**
+- **Android phones**: see what uses space on a connected phone (view only)
 - Export of file lists to CSV
 
 **Treemap:** every file and folder drawn by size
@@ -45,9 +46,21 @@ To include them, turn on DiskLens in **System Settings → Privacy & Security �
 
 To read everything again, choose **File → Full Rescan** (⇧⌘R).
 
+## Android phones
+
+DiskLens can show what uses space in a phone's shared storage and on its SD card. It only reads the phone and can't change or delete anything on it yet.
+
+1. Install Google's Android Platform Tools, for example with `brew install android-platform-tools`.
+2. On the phone, turn on **USB debugging** in Developer options.
+3. Connect the phone, unlock it and allow debugging for this Mac. Then choose it in the disk menu.
+
+- Android doesn't let other programs list the files inside apps, so their space shows as "Apps, app data and system".
+- Changes on a phone can't be followed, so it is scanned again each time you open it.
+- Duplicates and cleanup suggestions don't work for phones yet.
+
 ## Privacy
 
-DiskLens makes no network connections. Scan results are saved only on your Mac, in `~/Library/Application Support/DiskLens`.
+DiskLens makes no network connections itself. If Android's `adb` tool is installed, DiskLens uses it to look for phones, and `adb` runs its own background service on your Mac. Scan results are saved only on your Mac, in `~/Library/Application Support/DiskLens`.
 
 ## Deleting files
 

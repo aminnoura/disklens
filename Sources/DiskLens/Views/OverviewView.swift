@@ -56,7 +56,10 @@ struct OverviewView: View {
         out.sort { $0.bytes > $1.bytes }
         guard let v = volume else { return out }
         var rest = max(0, v.used - scanned)
-        if model.scanIsWholeVolume {
+        if model.isPhone {
+            out.append(CapacitySegment(id: "unaccounted", title: "Apps, app data and system", bytes: rest, color: Palette.unaccounted,
+                                       note: "Android doesn't let other programs list the files inside apps. This also covers Secure Folder and other users of the phone."))
+        } else if model.scanIsWholeVolume {
             // Volumes that share the disk but aren't part of the scan (Preboot, Recovery, VM swap…), measured by diskutil.
             let others = model.containerVolumes.filter { !$0.isScanned }
             let otherBytes = min(rest, others.reduce(Int64(0)) { $0 + $1.consumed })
@@ -108,14 +111,14 @@ struct OverviewView: View {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(volume?.name ?? model.scanRootName).font(.title.weight(.semibold))
-                    Text([volume?.format, result.rootPath == "/" ? nil : "Scanned folder: \(result.rootPath)"].compactMap { $0 }.joined(separator: " · "))
+                    Text([volume?.format, result.rootPath == "/" ? nil : "Scanned folder: \(result.root.path)"].compactMap { $0 }.joined(separator: " · "))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 if let v = volume {
                     VStack(alignment: .trailing, spacing: 2) {
                         Text("\(model.bytes(v.free)) free of \(model.bytes(v.total))").font(.title3.weight(.medium)).monospacedDigit()
-                        Text("\(model.bytes(v.free + v.purgeable)) available including purgeable").font(.caption).foregroundStyle(.secondary)
+                        if !model.isPhone { Text("\(model.bytes(v.free + v.purgeable)) available including purgeable").font(.caption).foregroundStyle(.secondary) }
                     }
                 }
             }
@@ -257,12 +260,12 @@ struct OverviewView: View {
                     .font(.callout)
                 }
                 Divider().gridCellColumns(5)
-                summaryRow("Scanned total (\(result.rootPath))", result.root.size, volume?.total ?? result.root.size, bold: true)
+                summaryRow("Scanned total (\(result.root.path))", result.root.size, volume?.total ?? result.root.size, bold: true)
                 if model.logicalSizes || result.root.logicalSize != result.root.size {
                     summaryRow("Scanned, by file size", result.root.logicalSize, volume?.total ?? result.root.size)
                 }
             }
-            if let v = volume, model.scanIsWholeVolume, result.root.size > v.used {
+            if let v = volume, model.scanIsWholeVolume, !model.isPhone, result.root.size > v.used {
                 Text("The scan measured more than “used” because APFS clones and shared blocks are counted once per file.")
                     .font(.caption).foregroundStyle(.orange)
             }
@@ -297,7 +300,7 @@ struct OverviewView: View {
             StatTile(title: "Scan time", value: Duration.seconds(result.duration).formatted(.units(allowed: [.minutes, .seconds], width: .abbreviated)),
                      detail: result.date.formatted(date: .abbreviated, time: .shortened), symbol: "timer")
             StatTile(title: "Unreadable folders", value: result.stats.inaccessibleCount.formatted(),
-                     detail: model.hasFullDiskAccess ? "Protected by macOS" : "Grant Full Disk Access", symbol: "lock")
+                     detail: model.isPhone ? "Protected by Android" : model.hasFullDiskAccess ? "Protected by macOS" : "Grant Full Disk Access", symbol: "lock")
         }
     }
 
@@ -354,7 +357,7 @@ struct OverviewView: View {
     private var inaccessibleSection: some View {
         DisclosureGroup("\(result.stats.inaccessibleCount.formatted()) folders couldn't be read") {
             VStack(alignment: .leading, spacing: 4) {
-                if !model.hasFullDiskAccess {
+                if !model.hasFullDiskAccess && !model.isPhone {
                     Button("Grant Full Disk Access…") { Permissions.openFullDiskAccessSettings() }
                 }
                 ForEach(result.stats.inaccessible.prefix(60), id: \.self) { p in

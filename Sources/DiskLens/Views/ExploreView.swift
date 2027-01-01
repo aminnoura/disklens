@@ -62,7 +62,7 @@ struct ExploreView: View {
             .labelsHidden()
             .fixedSize()
             Button { model.rescan(node) } label: { Image(systemName: "arrow.clockwise") }
-                .help("Rescan this folder")
+                .help(model.isPhone ? "Rescan the phone" : "Rescan this folder")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -151,7 +151,7 @@ struct InfoCard: View {
                         row("File size", model.bytes(n.logicalSize))
                     }
                     row("Modified", n.modified.shortText)
-                    if !n.isDirectory { row("Last opened", n.accessed.shortText) }
+                    if !n.isDirectory && !model.isPhone { row("Last opened", n.accessed.shortText) }
                     if n.lastUsed != .distantPast { row("Last used", n.lastUsed.shortText) }
                 } else if let info {
                     row("Items", info.count.formatted())
@@ -159,16 +159,18 @@ struct InfoCard: View {
             }
             .font(.callout)
             if let n {
-                InsightText(path: n.path)
+                if !model.isPhone { InsightText(path: n.path) }
                 Text(n.path).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(3).truncationMode(.middle)
                     .textSelection(.enabled)
                 HStack {
-                    Button { FileActions.reveal([n.url]) } label: { Image(systemName: "folder") }.help("Reveal in Finder")
-                    Button { model.quickLook(n) } label: { Image(systemName: "eye") }.help("Quick Look")
+                    if !model.isPhone {
+                        Button { FileActions.reveal([n.url]) } label: { Image(systemName: "folder") }.help("Reveal in Finder")
+                        Button { model.quickLook(n) } label: { Image(systemName: "eye") }.help("Quick Look")
+                    }
                     Button { FileActions.copyPaths([n.url]) } label: { Image(systemName: "doc.on.clipboard") }.help("Copy path")
-                    if n.isDirectory { Button { model.rescan(n) } label: { Image(systemName: "arrow.clockwise") }.help("Rescan") }
+                    if n.isDirectory && !model.isPhone { Button { model.rescan(n) } label: { Image(systemName: "arrow.clockwise") }.help("Rescan") }
                     Spacer()
-                    if n.parent != nil {
+                    if n.parent != nil && !model.isPhone {
                         Button(role: .destructive) { model.requestTrash([n]) } label: { Label("Trash…", systemImage: "trash") }
                     }
                 }
@@ -232,7 +234,7 @@ struct ChildrenTable: View {
             NodeMenu(nodes: rows.filter { ids.contains($0.id) })
         } primaryAction: { ids in
             guard let n = rows.first(where: { ids.contains($0.id) }) else { return }
-            if n.isDirectory && !n.children.isEmpty { model.explore(n) } else { FileActions.open(n.url) }
+            if n.isDirectory && !n.children.isEmpty { model.explore(n) } else { model.openFile(n) }
         }
         .onChange(of: selection) {
             let sel = rows.filter { selection.contains($0.id) }

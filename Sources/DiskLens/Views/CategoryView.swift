@@ -183,7 +183,7 @@ struct LargestFilesView: View {
     var body: some View {
         VStack(spacing: 0) {
             PageHeader(title: "Largest Files", symbol: "doc.badge.arrow.up",
-                       subtitle: "Every file and app on the scanned disk, biggest first. Sort, filter, and select several to trash them at once.")
+                       subtitle: "Every file and app on the scanned disk, biggest first. Sort\(model.isPhone ? " or filter to find what you need." : ", filter, and select several to trash them at once.")")
             FileListView(title: "Largest Files", source: model.index?.items ?? [], sourceKey: "all", filter: $filter)
         }
     }
@@ -197,7 +197,7 @@ struct OldLargeView: View {
     var body: some View {
         VStack(spacing: 0) {
             PageHeader(title: "Old & Large", symbol: "clock.badge.exclamationmark",
-                       subtitle: "Files of at least \(model.bytes(Int64(model.largeFileMB) * 1_000_000)) that you haven't opened or changed in \(FileFilter.daysText(model.oldDays)). Change the defaults in Settings.")
+                       subtitle: "Files of at least \(model.bytes(Int64(model.largeFileMB) * 1_000_000)) that you haven't \(model.isPhone ? "" : "opened or ")changed in \(FileFilter.daysText(model.oldDays)). Change the defaults in Settings.")
             FileListView(title: "Old and Large Files", source: model.index?.items ?? [], sourceKey: "oldlarge", filter: $filter)
         }
         .onAppear {

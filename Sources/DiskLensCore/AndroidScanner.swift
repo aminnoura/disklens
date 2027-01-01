@@ -17,8 +17,7 @@ public final class AndroidScanner: @unchecked Sendable {
 
     /// `xargs` and not `find -exec … +`, which fails on large folders on some phones and leaves files out.
     static func listScript(path: String) -> String {
-        let quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        return "cd \(quoted) && find . -print0 | xargs -0 stat -c \"$(printf '\\001')%f|%s|%b|%Y|%n\"; printf '\\001\(end)\\n'"
+        "cd \(ADB.quote(path)) && find . -print0 | xargs -0 stat -c \"$(printf '\\001')%f|%s|%b|%Y|%n\"; printf '\\001\(end)\\n'"
     }
 
     /// Nil when stopped. Blocks, so don't call it from a Swift concurrency thread.

@@ -353,6 +353,7 @@ struct EmptyFoldersView: View {
             .contextMenu(forSelectionType: String.self) { ids in
                 if model.isPhone {
                     Button("Copy Path") { FileActions.copyPaths(ids.map { URL(fileURLWithPath: $0) }) }
+                    Button("Delete from Phone…", role: .destructive) { model.requestTrash(items: ids.map { TrashItem(path: $0) }) }
                 } else {
                     Button("Reveal in Finder") { FileActions.reveal(ids.map { URL(fileURLWithPath: $0) }) }
                     Button("Move to Trash…", role: .destructive) { model.requestTrash(items: ids.map { TrashItem(path: $0) }) }
@@ -360,20 +361,18 @@ struct EmptyFoldersView: View {
             } primaryAction: { ids in
                 if !model.isPhone { FileActions.reveal(ids.map { URL(fileURLWithPath: $0) }) }
             }
-            if !model.isPhone {
-                Divider()
-                HStack {
-                    Spacer()
-                    Text("\(selection.count) selected")
-                    Button(role: .destructive) {
-                        model.requestTrash(items: selection.map { TrashItem(path: $0) })
-                        selection = []
-                    } label: { Label("Move to Trash…", systemImage: "trash") }
-                        .disabled(selection.isEmpty)
-                        .tint(.red)
-                }
-                .padding(.horizontal, 12).padding(.vertical, 8)
+            Divider()
+            HStack {
+                Spacer()
+                Text("\(selection.count) selected")
+                Button(role: .destructive) {
+                    model.requestTrash(items: selection.map { TrashItem(path: $0) })
+                    selection = []
+                } label: { Label(model.isPhone ? "Delete from Phone…" : "Move to Trash…", systemImage: "trash") }
+                    .disabled(selection.isEmpty)
+                    .tint(.red)
             }
+            .padding(.horizontal, 12).padding(.vertical, 8)
         }
     }
 
@@ -382,6 +381,7 @@ struct EmptyFoldersView: View {
         let home = NSHomeDirectory()
         return all.filter { p in
             if FileActions.isProtected(p) { return false }
+            if let phone = model.phone(for: model.scanRoot), PhoneFiles.isProtected(p, in: phone) { return false }
             if includeSystem { return true }
             if model.isPhone { return !p.contains("/Android/") && !p.contains("/.") }
             return p.hasPrefix(home + "/") && !p.hasPrefix(home + "/Library/") && !p.contains("/.")

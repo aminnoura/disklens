@@ -20,7 +20,7 @@ Requires macOS 14 or later, on Apple Silicon or Intel. Releases are signed and n
 - **Duplicates**, compared by content (SHA-256), not by name
 - **Cleanup suggestions** for caches, build folders, old downloads, simulators and more, each labelled by risk
 - **Empty folders**
-- **Android phones**: see what uses space on a connected phone (view only)
+- **Android phones**: see what uses space on a connected phone, and copy, rename or delete files on it
 - Export of file lists to CSV
 
 **Treemap:** every file and folder drawn by size
@@ -48,14 +48,17 @@ To read everything again, choose **File → Full Rescan** (⇧⌘R).
 
 ## Android phones
 
-DiskLens can show what uses space in a phone's shared storage and on its SD card. It only reads the phone and can't change or delete anything on it yet.
+DiskLens can show what uses space in a phone's shared storage and on its SD card. You can also copy files in both directions, rename them, add folders and delete.
 
 1. Install Google's Android Platform Tools, for example with `brew install android-platform-tools`.
 2. On the phone, turn on **USB debugging** in Developer options.
 3. Connect the phone, unlock it and allow debugging for this Mac. Then choose it in the disk menu.
 
 - Android doesn't let other programs list the files inside apps, so their space shows as "Apps, app data and system".
-- Changes on a phone can't be followed, so it is scanned again each time you open it.
+- Phones have no Trash that DiskLens can use, so deleting is permanent. **Copy to Mac, Then Delete** compares every copy with its original first and keeps files that don't match.
+- Copying never replaces existing files.
+- Android's own folders, such as DCIM and Download, can't be deleted or renamed, only what's in them.
+- Changes made on the phone itself can't be followed, so it is scanned again each time you open it.
 - Duplicates and cleanup suggestions don't work for phones yet.
 
 ## Privacy

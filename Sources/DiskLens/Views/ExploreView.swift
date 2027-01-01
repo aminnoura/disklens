@@ -61,6 +61,14 @@ struct ExploreView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
+            if model.isPhone {
+                Menu {
+                    Button("Copy Files from Mac Here…") { model.copyToPhone(into: node) }
+                    Button("New Folder…") { model.askForName(.newFolder, at: node) }
+                } label: { Image(systemName: "plus") }
+                    .fixedSize()
+                    .help("Add to this folder")
+            }
             Button { model.rescan(node) } label: { Image(systemName: "arrow.clockwise") }
                 .help(model.isPhone ? "Rescan the phone" : "Rescan this folder")
         }
@@ -163,15 +171,17 @@ struct InfoCard: View {
                 Text(n.path).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(3).truncationMode(.middle)
                     .textSelection(.enabled)
                 HStack {
-                    if !model.isPhone {
+                    if model.isPhone {
+                        Button { model.copyFromPhone([n]) } label: { Image(systemName: "square.and.arrow.down") }.help("Copy to Mac")
+                    } else {
                         Button { FileActions.reveal([n.url]) } label: { Image(systemName: "folder") }.help("Reveal in Finder")
                         Button { model.quickLook(n) } label: { Image(systemName: "eye") }.help("Quick Look")
                     }
                     Button { FileActions.copyPaths([n.url]) } label: { Image(systemName: "doc.on.clipboard") }.help("Copy path")
                     if n.isDirectory && !model.isPhone { Button { model.rescan(n) } label: { Image(systemName: "arrow.clockwise") }.help("Rescan") }
                     Spacer()
-                    if n.parent != nil && !model.isPhone {
-                        Button(role: .destructive) { model.requestTrash([n]) } label: { Label("Trash…", systemImage: "trash") }
+                    if n.parent != nil {
+                        Button(role: .destructive) { model.requestTrash([n]) } label: { Label(model.isPhone ? "Delete…" : "Trash…", systemImage: "trash") }
                     }
                 }
                 .controlSize(.small)

@@ -45,7 +45,7 @@ public enum PhoneError: LocalizedError, Equatable {
     }
 }
 
-/// Runs Google's `adb` tool. Only commands that read from the phone are used.
+/// Runs Google's `adb` tool. Everything that changes a phone is in `PhoneFiles`.
 public struct ADB: Sendable {
     public let url: URL
     public init(url: URL) { self.url = url }
@@ -111,6 +111,20 @@ public struct ADB: Sendable {
 
     // MARK: Running
 
+    /// Quotes text for a shell, on the phone or the Mac, using only ASCII.
+    static func quote(_ text: String) -> String {
+        var out = "$'"
+        for b in text.utf8 {
+            switch b {
+            case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "0")...UInt8(ascii: "9"),
+                 UInt8(ascii: "/"), UInt8(ascii: "."), UInt8(ascii: "-"), UInt8(ascii: "_"), UInt8(ascii: " "):
+                out.unicodeScalars.append(Unicode.Scalar(b))
+            default: out += "\\" + String(repeating: "0", count: b < 8 ? 2 : b < 64 ? 1 : 0) + String(b, radix: 8)
+            }
+        }
+        return out + "'"
+    }
+
     /// Output of a short command, or nil if it failed or took too long.
     func run(_ arguments: [String], timeout: TimeInterval) -> String? {
         var out = Data()
@@ -123,8 +137,10 @@ public struct ADB: Sendable {
     func stream(_ arguments: [String], shouldStop: @escaping @Sendable () -> Bool,
                 onOutput: (Data) -> Void) throws -> (status: Int32, errors: String) {
         let p = Process()
-        p.executableURL = url
-        p.arguments = arguments
+        // `Process` rewrites accented letters in arguments, and phones can tell the two forms apart.
+        // So the arguments travel as plain ASCII, and the shell turns them back into the exact bytes.
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = ["-c", "exec " + ([url.path] + arguments).map(Self.quote).joined(separator: " ")]
         let out = Pipe(), err = Pipe()
         p.standardOutput = out
         p.standardError = err

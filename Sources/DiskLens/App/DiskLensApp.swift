@@ -54,9 +54,12 @@ struct AppCommands: Commands {
         }
         CommandGroup(after: .pasteboard) {
             Divider()
-            Button("Move Selection to Trash…") { model.requestTrash(model.currentSelection) }
+            Button(model.isPhone ? "Delete Selection from Phone…" : "Move Selection to Trash…") { model.requestTrash(model.currentSelection) }
                 .keyboardShortcut(.delete, modifiers: .command)
-                .disabled(model.isPhone)
+            if model.isPhone {
+                Button("Copy Selection to Mac…") { model.copyFromPhone(model.currentSelection) }
+                Button("Rename Selection…") { if let n = model.currentSelection.first { model.askForName(.rename, at: n) } }
+            }
             Button("Undo Last Move to Trash") { model.undoTrash() }
                 .keyboardShortcut("z", modifiers: [.command, .option])
             Button("Quick Look Selection") { model.quickLook(model.currentSelection.first) }

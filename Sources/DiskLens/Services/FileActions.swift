@@ -4,16 +4,17 @@ import DiskLensCore
 
 /// Something that can be moved to the Trash: a scanned node or a bare path.
 struct TrashItem: Identifiable, Hashable {
+    let path: String
     let url: URL
     let size: Int64
     let node: FileNode?
-    var id: String { url.path }
-    var name: String { url.lastPathComponent }
+    var id: String { path }
+    var name: String { (path as NSString).lastPathComponent }
     /// The folder wasn't fully scanned, so `size` is a lower bound.
     var isIncomplete: Bool { node?.isIncomplete ?? false }
 
-    init(node: FileNode) { url = node.url; size = node.size; self.node = node }
-    init(path: String, size: Int64 = 0) { url = URL(fileURLWithPath: path); self.size = size; node = nil }
+    init(node: FileNode) { path = node.path; url = node.url; size = node.size; self.node = node }
+    init(path: String, size: Int64 = 0) { self.path = path; url = URL(fileURLWithPath: path); self.size = size; node = nil }
 }
 
 struct TrashRequest: Identifiable {
@@ -21,6 +22,8 @@ struct TrashRequest: Identifiable {
     let items: [TrashItem]
     /// For items already in the Trash: the only option is deleting them.
     var permanentOnly = false
+    /// Set when the items are on a phone, which has no Trash.
+    var phone: PhoneStorage?
     var total: Int64 { items.reduce(0) { $0 + $1.size } }
     var isIncomplete: Bool { items.contains(where: \.isIncomplete) }
 }
@@ -44,9 +47,9 @@ enum FileActions {
 
     /// Drops items whose ancestor is also in the list.
     static func outermost(_ items: [TrashItem]) -> [TrashItem] {
-        let paths = Set(items.map(\.url.path))
+        let paths = Set(items.map(\.path))
         return items.filter { item in
-            var p = (item.url.path as NSString).deletingLastPathComponent
+            var p = (item.path as NSString).deletingLastPathComponent
             while p.count > 1 {
                 if paths.contains(p) { return false }
                 p = (p as NSString).deletingLastPathComponent
@@ -97,10 +100,22 @@ enum FileActions {
     }
 
     @MainActor
+    static func chooseItems(message: String) -> [URL] {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        panel.message = message
+        panel.prompt = "Copy"
+        return panel.runModal() == .OK ? panel.urls : []
+    }
+
+    @MainActor
     static func chooseFolder(message: String) -> String? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
+        panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         panel.message = message
         panel.prompt = "Choose"

@@ -108,7 +108,7 @@ final class AndroidTests: XCTestCase {
         let adb = try XCTUnwrap(ADB.find())
         let phone = try XCTUnwrap(adb.connections()?.first(where: \.isReady))
         let storage = try XCTUnwrap(adb.storages(of: phone.serial).first)
-        let r = try XCTUnwrap(AndroidScanner(adb: adb, storage: storage, threshold: 512 * 1024).scanSync())
+        let r = try XCTUnwrap(AndroidScanner(adb: adb, storage: storage, threshold: 0).scanSync())
         func count(_ type: String) throws -> Int {
             let out = adb.run(["-s", phone.serial, "shell", "-n", "-T", "cd /sdcard && find . \(type) 2>/dev/null | wc -l"], timeout: 60)
             return try XCTUnwrap(out.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) })
@@ -120,5 +120,62 @@ final class AndroidTests: XCTestCase {
         XCTAssertEqual(r.stats.dirCount, folders, accuracy: 20)
         XCTAssertEqual(r.stats.totalSize, r.root.size)
         XCTAssertLessThan(r.root.size, storage.volume.used)
+        XCTAssertEqual(ScanIndex(root: r.root).items.count, r.stats.fileCount)
+    }
+
+    /// Changes files on a connected phone, only inside an existing test folder:
+    /// DISKLENS_PHONE_FOLDER=/sdcard/Download/DiskLens-test-1 swift test --filter testRealPhoneChanges
+    func testRealPhoneChanges() throws {
+        guard let base = ProcessInfo.processInfo.environment["DISKLENS_PHONE_FOLDER"] else { throw XCTSkip("No test folder given") }
+        let name = try XCTUnwrap(base.hasPrefix("/sdcard/Download/DiskLens-test-") ? base.split(separator: "/").last.map(String.init) : nil)
+        XCTAssertEqual(base, "/sdcard/Download/" + name)
+        let fm = FileManager.default
+        let adb = try XCTUnwrap(ADB.find())
+        let connection = try XCTUnwrap(adb.connections()?.first(where: \.isReady))
+        let storage = try XCTUnwrap(adb.storages(of: connection.serial).first)
+        let files = PhoneFiles(adb: adb, storage: storage)
+        func list() -> Set<String> {
+            let out = adb.run(["-s", connection.serial, "shell", "-n", "-T", "cd \(ADB.quote(base)) && find . -mindepth 1"], timeout: 20) ?? "?"
+            return Set(out.split(separator: "\n").map { String($0.dropFirst(2)) })
+        }
+        let before = list()
+        XCTAssertFalse(before.contains("?"))
+        let mac = fm.temporaryDirectory.appendingPathComponent(name + "-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: mac) }
+        let folder = mac.appendingPathComponent("Señor Müller's $x"), out = mac.appendingPathComponent("out")
+        try fm.createDirectory(at: folder.appendingPathComponent("sub/empty"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: out, withIntermediateDirectories: true)
+        try Data((0..<3_000_000).map { UInt8(truncatingIfNeeded: $0 / 7) }).write(to: folder.appendingPathComponent("sub/phötö.jpg"))
+        try Data("hi".utf8).write(to: folder.appendingPathComponent("b.txt"))
+
+        // To the phone, without replacing.
+        try files.makeFolder("run", in: base)
+        let run = base + "/run"
+        try files.copyToPhone(folder, into: run)
+        for _ in 0..<2 { try files.copyToPhone(folder.appendingPathComponent("b.txt"), into: run) }
+        XCTAssertTrue(list().isSuperset(of: ["run/Señor Müller's $x/sub/phötö.jpg", "run/b.txt", "run/b 2.txt"]), "\(list())")
+
+        try files.rename(run + "/b.txt", to: "B.txt")
+        try files.rename(run + "/b 2.txt", to: "日本 `c`.txt")
+        XCTAssertThrowsError(try files.rename(run + "/B.txt", to: "日本 `c`.txt"))
+        XCTAssertThrowsError(try files.makeFolder("b.TXT", in: run))
+        XCTAssertTrue(list().isSuperset(of: ["run/B.txt", "run/日本 `c`.txt"]), "\(list())")
+
+        // To the Mac. A file that no longer matches its copy must stay.
+        let item = run + "/Señor Müller's $x"
+        let first = try files.copyToMac(item, into: out), second = try files.copyToMac(item, into: out)
+        XCTAssertEqual(second.lastPathComponent, "Señor Müller's $x 2")
+        XCTAssertTrue(fm.contentsEqual(atPath: first.path + "/sub/phötö.jpg", andPath: folder.path + "/sub/phötö.jpg"))
+        try Data("ho".utf8).write(to: first.appendingPathComponent("b.txt"))
+        XCTAssertNotNil(try files.deleteCopied(item, copy: first).error)
+        XCTAssertTrue(list().contains("run/Señor Müller's $x/b.txt"))
+        XCTAssertFalse(list().contains("run/Señor Müller's $x/sub/phötö.jpg"))
+        XCTAssertNil(try files.deleteCopied(item, copy: second).error)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: out.path).count, 2, "no unfinished copies are left")
+
+        XCTAssertEqual(files.delete([run], emptyFolders: [run]).map { $0.error == nil }, [false], "not empty")
+        XCTAssertEqual(files.delete([run + "/日本 `c`.txt", run + "/nothing"]).map { $0.error == nil }, [true, false])
+        XCTAssertNil(files.delete([run])[0].error)
+        XCTAssertEqual(list(), before)
     }
 }

@@ -17,7 +17,10 @@ struct ContentView: View {
                 if model.isScanning && model.result == nil { ScanProgressView() }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if model.isScanning && model.result != nil { ScanBar() }
+                VStack(spacing: 0) {
+                    if let job = model.phoneJob { PhoneJobBar(job: job) }
+                    if model.isScanning && model.result != nil { ScanBar() }
+                }
             }
         }
         .toolbar { MainToolbar() }
@@ -33,6 +36,14 @@ struct ContentView: View {
                     .background(.regularMaterial, in: Capsule())
                     .padding(.top, 8)
             }
+        }
+        .alert(model.namePrompt?.kind == .rename ? "Rename" : "New Folder",
+               isPresented: Binding(get: { model.namePrompt != nil }, set: { if !$0 { model.namePrompt = nil } }), presenting: model.namePrompt) { prompt in
+            TextField("Name", text: $model.nameText)
+            Button(prompt.kind == .rename ? "Rename" : "Create") { model.applyName(prompt) }
+            Button("Cancel", role: .cancel) {}
+        } message: { prompt in
+            Text(prompt.kind == .rename ? prompt.path : "In \(prompt.path)")
         }
         .alert("DiskLens", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK") { model.notice = nil }
@@ -408,7 +419,9 @@ struct TrashConfirmSheet: View {
             HStack(spacing: 12) {
                 Image(systemName: "trash.circle.fill").font(.system(size: 40)).foregroundStyle(.red)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(request.permanentOnly
+                    Text(request.phone != nil
+                         ? "Delete \(request.items.count) item\(request.items.count == 1 ? "" : "s") from \(request.phone?.name ?? "")?"
+                         : request.permanentOnly
                          ? "Permanently delete \(request.items.count) item\(request.items.count == 1 ? "" : "s") from the Trash?"
                          : "Move \(request.items.count) item\(request.items.count == 1 ? "" : "s") to the Trash?")
                         .font(.title3.weight(.semibold))
@@ -421,7 +434,7 @@ struct TrashConfirmSheet: View {
                     Image(systemName: item.node?.isFolder == true ? "folder.fill" : "doc.fill").foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(item.name).lineLimit(1)
-                        Text(item.url.deletingLastPathComponent().path).font(.caption).foregroundStyle(.secondary)
+                        Text((item.path as NSString).deletingLastPathComponent).font(.caption).foregroundStyle(.secondary)
                             .lineLimit(1).truncationMode(.head)
                     }
                     Spacer()
@@ -433,18 +446,30 @@ struct TrashConfirmSheet: View {
                 Label("Folders marked ≥ weren't fully scanned. They may hold more files than DiskLens shows.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(.orange)
             }
-            Text(request.permanentOnly
+            if let phone = request.phone, request.items.contains(where: { $0.path.hasPrefix(phone.path + "/Android/") }) {
+                Label("Some of these items belong to apps, which may lose downloads or other data.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(.orange)
+            }
+            Text(request.phone != nil
+                 ? "Phones have no Trash that DiskLens can use, so deleting can't be undone. To keep the files, copy them to your Mac first: DiskLens then deletes only the files whose copies match."
+                 : request.permanentOnly
                  ? "This frees the space right away and can't be undone."
                  : "Items in the Trash still use space until you empty it. You can undo this right after.")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
+                if request.phone != nil {
+                    Button("Delete Permanently…", role: .destructive) { confirmPermanent = true }
+                }
                 if !request.permanentOnly {
                     Button("Delete Immediately…", role: .destructive) { confirmPermanent = true }
                 }
                 Spacer()
                 Button("Cancel", role: .cancel) { model.trashRequest = nil }
                     .keyboardShortcut(.cancelAction)
-                if request.permanentOnly {
+                if request.phone != nil {
+                    Button("Copy to Mac, Then Delete…") { model.moveFromPhone(request) }
+                        .keyboardShortcut(.defaultAction)
+                } else if request.permanentOnly {
                     Button("Delete Permanently", role: .destructive) { confirmPermanent = true }
                         .keyboardShortcut(.defaultAction)
                 } else {

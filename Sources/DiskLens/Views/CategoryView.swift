@@ -183,7 +183,7 @@ struct LargestFilesView: View {
     var body: some View {
         VStack(spacing: 0) {
             PageHeader(title: "Largest Files", symbol: "doc.badge.arrow.up",
-                       subtitle: "Every file and app on the scanned disk, biggest first. Sort\(model.isPhone ? " or filter to find what you need." : ", filter, and select several to trash them at once.")")
+                       subtitle: "Every file and app on the scanned disk, biggest first. Sort, filter, and select several to \(model.isPhone ? "copy or delete" : "trash") them at once.")
             FileListView(title: "Largest Files", source: model.index?.items ?? [], sourceKey: "all", filter: $filter)
         }
     }

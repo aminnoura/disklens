@@ -1,7 +1,7 @@
 import SwiftUI
 import DiskLensCore
 
-/// Android phones, connected through Google's adb tool. They can only be looked at for now.
+/// Android phones, connected through Google's adb tool. Changing files is in AppModel+PhoneFiles.
 extension AppModel {
     /// The results on screen are from a phone, so nothing that works on Mac files applies to them.
     var isPhone: Bool { PhoneStorage.isPhone(root: scanRoot) }
@@ -56,7 +56,6 @@ extension AppModel {
 
     func scanPhone(_ job: ScanJob) async {
         let before = result
-        let threshold = Int64(thresholdKB) * 1024
         await refreshPhones(force: true) // for the current free space
         guard let storage = phone(for: job.root) else {
             scanJob = nil
@@ -66,7 +65,8 @@ extension AppModel {
         let outcome = await Self.blocking { () -> Result<(ScanResult, ScanIndex)?, Error> in
             Result {
                 guard let adb = ADB.find() else { throw PhoneError.toolMissing }
-                let scanner = AndroidScanner(adb: adb, storage: storage, threshold: threshold, progress: job.progress)
+                // Phones hold few enough files to list them all, so small ones can be managed too.
+                let scanner = AndroidScanner(adb: adb, storage: storage, threshold: 0, progress: job.progress)
                 return try scanner.scanSync().map { ($0, ScanIndex(root: $0.root)) }
             }
         }
@@ -80,6 +80,10 @@ extension AppModel {
         case .failure(let error):
             notice = "\(storage.name) couldn't be scanned.\n\n\(error.localizedDescription)"
         }
+        if phoneChangedDuringScan == job.root {
+            phoneChangedDuringScan = nil
+            if result?.rootPath == job.root { startScan(root: job.root) }
+        }
     }
 
     func showPhoneHelp() {
@@ -90,12 +94,12 @@ extension AppModel {
         2. On the phone, open Settings › About phone and tap the build number seven times. Then turn on USB debugging in Developer options.
         3. Connect the phone with a cable, unlock it and allow USB debugging for this Mac.
 
-        The phone then appears in the disk menu. DiskLens only reads it and doesn't change anything on it.
+        The phone then appears in the disk menu. Nothing on it changes unless you ask for it.
         """
     }
 
     /// Runs work that waits for another program, away from Swift's shared threads.
-    private static func blocking<T>(_ work: @escaping @Sendable () -> T) async -> T {
+    static func blocking<T>(_ work: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { c in
             DispatchQueue.global(qos: .userInitiated).async { c.resume(returning: work()) }
         }

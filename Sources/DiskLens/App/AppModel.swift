@@ -126,6 +126,10 @@ final class AppModel {
     var phoneConnections: [PhoneConnection] = []
     var hasADB = false
     @ObservationIgnored var isLookingForPhones = false
+    var phoneJob: PhoneJob?
+    @ObservationIgnored var phoneChangedDuringScan: String?
+    var namePrompt: NamePrompt?
+    var nameText = ""
 
     // MARK: Navigation
 
@@ -805,7 +809,7 @@ final class AppModel {
 
     func requestTrash(items: [TrashItem]) {
         guard !items.isEmpty else { return }
-        guard !isPhone else { notice = "DiskLens can't delete files on a phone yet."; return }
+        if isPhone { requestPhoneDelete(items); return }
         let blocked = items.filter { FileActions.isProtected($0.url.path) }
         let allowed = FileActions.outermost(items.filter { !FileActions.isProtected($0.url.path) })
         if !blocked.isEmpty {
@@ -817,6 +821,8 @@ final class AppModel {
 
     func performTrash(_ request: TrashRequest, permanently: Bool) {
         trashRequest = nil
+        // A phone's paths mean nothing on the Mac.
+        if request.phone != nil { deleteFromPhone(request); return }
         let items = request.items
         busyMessage = permanently ? "Deleting \(items.count) items…" : "Moving \(items.count) items to the Trash…"
         Task {
@@ -856,12 +862,12 @@ final class AppModel {
         }
     }
 
-    private func applyRemoval(_ items: [TrashItem]) async {
+    func applyRemoval(_ items: [TrashItem]) async {
         await waitForReaders()
         guard let result, !items.isEmpty else { return }
         var changes = TreeChanges()
         for item in items {
-            let path = item.url.path
+            let path = item.path
             // Following changes may have removed the item already.
             let node = item.node.flatMap { $0.root === result.root ? $0 : nil } ?? result.root.descendant(atPath: path)
             if let n = node, n.parent != nil {

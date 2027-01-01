@@ -28,7 +28,19 @@ struct NodeMenu: View {
                 }
                 if n.isDirectory && !model.isPhone { Button("Rescan Folder") { model.rescan(n) } }
             }
-            if !model.isPhone {
+            if model.isPhone {
+                if nodes.count == 1 { Divider() }
+                Button("Copy to Mac…") { model.copyFromPhone(nodes) }
+                if nodes.count == 1 {
+                    if n.isDirectory {
+                        Button("Copy Files from Mac Here…") { model.copyToPhone(into: n) }
+                        Button("New Folder Inside…") { model.askForName(.newFolder, at: n) }
+                    }
+                    if n.parent != nil { Button("Rename…") { model.askForName(.rename, at: n) } }
+                }
+                Divider()
+                Button("Delete from Phone…", role: .destructive) { model.requestTrash(nodes) }
+            } else {
                 if nodes.count == 1 { Divider() }
                 Button("Move to Trash…", role: .destructive) { model.requestTrash(nodes) }
             }
@@ -200,7 +212,11 @@ struct FileListView: View {
             if !sel.isEmpty {
                 Text("\(sel.count) selected · \(model.bytes(selSize))").monospacedDigit()
             }
-            if !sel.isEmpty && !model.isPhone {
+            if !sel.isEmpty && model.isPhone {
+                Button { model.copyFromPhone(sel) } label: { Label("Copy to Mac…", systemImage: "square.and.arrow.down") }
+                Button(role: .destructive) { model.requestTrash(sel) } label: { Label("Delete…", systemImage: "trash") }
+                    .tint(.red)
+            } else if !sel.isEmpty {
                 Button { FileActions.reveal(sel.map(\.url)) } label: { Label("Reveal", systemImage: "folder") }
                 Button { model.quickLook(sel.first) } label: { Label("Quick Look", systemImage: "eye") }
                 Button(role: .destructive) { model.requestTrash(sel) } label: {

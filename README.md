@@ -59,7 +59,8 @@ DiskLens can show what uses space in a phone's shared storage and on its SD card
 - Copying never replaces existing files.
 - Android's own folders, such as DCIM and Download, can't be deleted or renamed, only what's in them.
 - Changes made on the phone itself can't be followed, so it is scanned again each time you open it.
-- Duplicates are compared on the phone itself. Cleanup suggestions don't work for phones yet.
+- Duplicates are compared on the phone itself.
+- Cleanup suggestions cover app caches in shared storage, thumbnails, the phone's trash, old downloads, app installers and large files in chat apps. Chat backups are never suggested.
 
 ## Privacy
 

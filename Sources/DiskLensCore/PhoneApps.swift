@@ -130,6 +130,14 @@ public enum PhoneApps {
             ? part : maker + " " + part
     }
 
+    /// The name of the app that an item in Android's app folders belongs to.
+    public static func owner(ofPath path: String) -> String? {
+        let parts = path.split(separator: "/").map(String.init)
+        guard let i = parts.firstIndex(of: "Android"), i + 2 < parts.count, ["data", "media", "obb", ".Trash"].contains(parts[i + 1]),
+              parts[i + 2].contains(".") else { return nil }
+        return name(for: parts[i + 2])
+    }
+
     private static func words(_ part: String) -> String {
         var words = ""
         var previous: Character = " "

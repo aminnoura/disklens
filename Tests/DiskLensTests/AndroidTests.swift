@@ -238,4 +238,67 @@ final class AndroidTests: XCTestCase {
             try groups.map { g in g.files.map { "\(g.fileSize)|\($0.path)" }.joined(separator: "\n") }.joined(separator: "\n\n").write(toFile: out, atomically: true, encoding: .utf8)
         }
     }
+
+    func testCleanup() throws {
+        let t = PhoneTree(rootPath: "/sdcard", threshold: 0, now: now)
+        var made: Set<String> = []
+        func put(_ path: String, _ size: Int64 = 5000, days: Int = 0) {
+            let parts = path.split(separator: "/").map(String.init)
+            for i in 0..<parts.count {
+                let p = "./" + parts[0..<i].joined(separator: "/")
+                if i == 0 ? made.insert(".").inserted : made.insert(p).inserted { t.add(record: record(i == 0 ? "." : p, dir: true).replacingOccurrences(of: "1799990000", with: "1700000000")) }
+            }
+            t.add(record: record("./" + path, size).replacingOccurrences(of: "1799990000", with: "\(1_800_000_000 - days * 86_400)"))
+        }
+        let big: Int64 = 60_000_000
+        let wa = "Android/media/com.whatsapp/WhatsApp/", tg = "Android/data/org.telegram.messenger.web/"
+        for p in ["Android/data/a.b/cache/x", "Android/data/a.b/files/cache/x", "Android/data/a.b/files/save.db", "Pictures/.thumbnails/1.jpg",
+                  "DCIM/Camera/a.jpg", "DCIM/.trashed-1-b.jpg", "Android/.Trash/com.sec.android.gallery3d/u/c.jpg", "Android/.Trash/com.sec.android.gallery3d/.nomedia",
+                  "Mine/app.apk", "Download/new.apk", tg + "cache/x.apk", tg + "files/Telegram/Telegram Video/small.mp4"] { put(p) }
+        for p in ["Download/old.pdf", "Download/old.apk", "Download/Old/a/x", "Download/Mixed/a/x", "Documents/old.pdf"] { put(p, days: 200) }
+        put("Download/Mixed/b/new", days: 1)
+        for p in [tg + "files/Telegram/Telegram Video/v.mp4", tg + "files/other.db", "Telegram/t.zip", wa + "Media/v.mp4", wa + "Media/odd.crypt15",
+                  wa + "Databases/msgstore.db.crypt15", wa + "Backups/v.zip", "WhatsApp/Media/w.mp4", "WhatsApp/Databases/w.zip", "DCIM/Camera/v.mp4",
+                  "Android/data/a.b/files/v.mp4"] { put(p, big) }
+        let (root, _) = t.finish(unreadable: [])
+        func found(_ excluded: [String] = []) -> [String: Set<String>] {
+            let all = CleanupAnalyzer.analyzePhone(root: root, index: ScanIndex(root: root), options: .init(downloadsDays: 90, excluded: excluded), now: now)
+            return Dictionary(uniqueKeysWithValues: all.map { ($0.id, Set($0.items.map { String($0.path.dropFirst(8)) })) })
+        }
+        XCTAssertEqual(found(), [
+            "phonecaches": ["Android/data/a.b/cache"], "phonethumbnails": ["Pictures/.thumbnails"],
+            "phonetrash": ["DCIM/.trashed-1-b.jpg", "Android/.Trash/com.sec.android.gallery3d/u/c.jpg"],
+            "phonedownloads": ["Download/old.pdf", "Download/old.apk", "Download/Old"],
+            "phoneinstallers": ["Mine/app.apk", "Download/new.apk"],
+            "phonetelegram": [tg + "cache", tg + "files/Telegram/Telegram Video/v.mp4", "Telegram/t.zip"],
+            "phonechats": [wa + "Media/v.mp4", "WhatsApp/Media/w.mp4"],
+        ])
+        let fewer = found(["/sdcard/Android", "/sdcard/Download/Old"])
+        XCTAssertNil(fewer["phonecaches"])
+        XCTAssertEqual(fewer["phonedownloads"], ["Download/old.pdf", "Download/old.apk"])
+        XCTAssertEqual(PhoneApps.owner(ofPath: "/sdcard/" + wa + "Media/v.mp4"), "WhatsApp")
+        XCTAssertNil(PhoneApps.owner(ofPath: "/sdcard/Download/a.b/c"))
+    }
+
+    /// Only reads.
+    func testRealPhoneCleanup() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["DISKLENS_PHONE"] != nil)
+        let adb = try XCTUnwrap(ADB.find())
+        let phone = try XCTUnwrap(adb.connections()?.first(where: \.isReady))
+        let storage = try XCTUnwrap(adb.storages(of: phone.serial).first)
+        let r = try XCTUnwrap(AndroidScanner(adb: adb, storage: storage, threshold: 0).scanSync())
+        let index = ScanIndex(root: r.root), start = Date()
+        let all = CleanupAnalyzer.analyzePhone(root: r.root, index: index, options: .init())
+        print("cleanup took \(Date().timeIntervalSince(start)) s")
+        for s in all { print("\(s.id) [\(s.risk.title)]: \(s.items.count) items, \(s.total) bytes") }
+        let paths = all.flatMap(\.items).map(\.path)
+        XCTAssertEqual(Set(paths).count, paths.count)
+        for p in paths {
+            XCTAssertFalse(PhoneFiles.isProtected(p, in: storage), p)
+            XCTAssertFalse(p.contains("/Databases/") || p.contains("/Backups/"), p)
+        }
+        if let out = ProcessInfo.processInfo.environment["DISKLENS_CLEANUP"] {
+            try all.flatMap { s in s.items.map { "\(s.id)|\($0.size)|\($0.path)" } }.joined(separator: "\n").write(toFile: out, atomically: true, encoding: .utf8)
+        }
+    }
 }

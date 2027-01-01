@@ -76,12 +76,7 @@ struct ContentView: View {
             case .largestFolders: LargestFoldersView()
             case .oldLarge: OldLargeView()
             case .duplicates: DuplicatesView()
-            case .cleanup:
-                if model.isPhone {
-                    ContentUnavailableView("Not Available for Phones Yet", systemImage: "candybarphone",
-                                           description: Text("Cleanup suggestions only work for disks and folders on this Mac."))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else { CleanupView() }
+            case .cleanup: CleanupView()
             case .emptyFolders: EmptyFoldersView()
             case .phoneApps: PhoneAppsView()
             }
@@ -122,15 +117,13 @@ struct SidebarView: View {
                 Label("Largest Files", systemImage: "doc.badge.arrow.up").tag(SidebarItem.largestFiles)
                 Label("Largest Folders", systemImage: "folder.badge.plus").tag(SidebarItem.largestFolders)
                 Label("Old & Large", systemImage: "clock.badge.exclamationmark").tag(SidebarItem.oldLarge)
-                if !model.isPhone {
-                    HStack {
-                        Label("Cleanup Suggestions", systemImage: "sparkles")
-                        Spacer()
-                        let total = model.cleanup.reduce(Int64(0)) { $0 + $1.total }
-                        if total > 0 { Text(model.bytes(total)).font(.caption).monospacedDigit().foregroundStyle(.secondary) }
-                    }
-                    .tag(SidebarItem.cleanup)
+                HStack {
+                    Label("Cleanup Suggestions", systemImage: "sparkles")
+                    Spacer()
+                    let total = model.cleanup.reduce(Int64(0)) { $0 + $1.total }
+                    if total > 0 { Text(model.bytes(total)).font(.caption).monospacedDigit().foregroundStyle(.secondary) }
                 }
+                .tag(SidebarItem.cleanup)
                 Label("Duplicates", systemImage: "doc.on.doc").tag(SidebarItem.duplicates)
                 Label("Empty Folders", systemImage: "folder").tag(SidebarItem.emptyFolders)
             }
@@ -450,7 +443,7 @@ struct TrashConfirmSheet: View {
                 Label("Folders marked ≥ weren't fully scanned. They may hold more files than DiskLens shows.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(.orange)
             }
-            if let phone = request.phone, request.items.contains(where: { $0.path.hasPrefix(phone.path + "/Android/") }) {
+            if let phone = request.phone, request.items.contains(where: { $0.path.hasPrefix(phone.path + "/Android/") && !model.isSafeToClean($0.path) }) {
                 Label("Some of these items belong to apps, which may lose downloads or other data.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(.orange)
             }

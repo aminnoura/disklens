@@ -44,6 +44,33 @@ public enum CleanupAnalyzer {
         }
     }
 
+    /// Items never overlap across suggestions: the first rule that claims a path wins.
+    struct Collector {
+        let excluded: [String]
+        private var out: [CleanupSuggestion] = []
+        private var claimed: [String] = []
+        init(excluded: [String]) { self.excluded = excluded }
+
+        var sorted: [CleanupSuggestion] { out.sorted { $0.total > $1.total } }
+
+        private func overlaps(_ p: String) -> Bool {
+            claimed.contains { c in p == c || p.hasPrefix(c + "/") || c.hasPrefix(p + "/") }
+        }
+
+        mutating func add(_ id: String, _ title: String, _ detail: String, _ symbol: String, _ risk: CleanupRisk, _ items: [FileNode], tip: String? = nil) {
+            var kept: [FileNode] = []
+            for n in items {
+                let p = n.path
+                guard !isExcluded(p, excluded), !overlaps(p) else { continue }
+                kept.append(n)
+                claimed.append(p)
+            }
+            kept.sort { $0.size > $1.size }
+            guard !kept.isEmpty else { return }
+            out.append(CleanupSuggestion(id: id, title: title, detail: detail, symbol: symbol, risk: risk, items: kept, tip: tip))
+        }
+    }
+
     public static func analyze(root: FileNode, index: ScanIndex, options o: Options) -> [CleanupSuggestion] {
         let h = o.home
         func node(_ p: String) -> FileNode? { root.descendant(atPath: p) }
@@ -51,23 +78,9 @@ public enum CleanupAnalyzer {
             node(p)?.children.filter(pred) ?? []
         }
         func nodes(_ paths: [String]) -> [FileNode] { paths.compactMap(node) }
-        var out: [CleanupSuggestion] = []
-        var claimed: [String] = []
-        // Items never overlap across suggestions: the first rule that claims a path wins.
-        func overlaps(_ p: String) -> Bool {
-            claimed.contains { c in p == c || p.hasPrefix(c + "/") || c.hasPrefix(p + "/") }
-        }
+        var list = Collector(excluded: o.excluded)
         func add(_ id: String, _ title: String, _ detail: String, _ symbol: String, _ risk: CleanupRisk, _ items: [FileNode], tip: String? = nil) {
-            var kept: [FileNode] = []
-            for n in items {
-                let p = n.path
-                guard !isExcluded(p, o.excluded), !overlaps(p) else { continue }
-                kept.append(n)
-                claimed.append(p)
-            }
-            kept.sort { $0.size > $1.size }
-            guard !kept.isEmpty else { return }
-            out.append(CleanupSuggestion(id: id, title: title, detail: detail, symbol: symbol, risk: risk, items: kept, tip: tip))
+            list.add(id, title, detail, symbol, risk, items, tip: tip)
         }
 
         add("caches", "App caches", "Files apps keep to speed things up. Apps recreate them when needed.",
@@ -171,6 +184,6 @@ public enum CleanupAnalyzer {
 
         add("trash", "Trash", "Items already in the Trash.", "trash", .safe, kids("\(h)/.Trash"))
 
-        return out.sorted { $0.total > $1.total }
+        return list.sorted
     }
 }

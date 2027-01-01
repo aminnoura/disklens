@@ -471,6 +471,7 @@ final class AppModel {
             backStack = []
             forwardStack = []
             categoryFilters = [:]
+            cleanup = []
             revision += 1
         }
         refreshCleanup()
@@ -698,20 +699,28 @@ final class AppModel {
     }
 
     func refreshCleanup() {
-        // The suggestions are about Mac folders.
-        guard result != nil, !isPhone else { cleanup = []; return }
+        guard result != nil else { cleanup = []; return }
         guard cleanupTask == nil else { return } // one is about to run
         cleanupTask = Task {
             // Changes often come in bursts.
             if !cleanup.isEmpty { try? await Task.sleep(for: .seconds(max(1, 20 * cleanupCost))) }
             cleanupTask = nil
-            guard let result, let index, !isPhone else { return }
+            guard let result, let index else { return }
             let opts = CleanupAnalyzer.Options(downloadsDays: downloadsDays, excluded: excludedPaths)
             let start = Date()
-            let out = await readTree { CleanupAnalyzer.analyze(root: result.root, index: index, options: opts) }
+            let isPhone = isPhone
+            let out = await readTree {
+                isPhone ? CleanupAnalyzer.analyzePhone(root: result.root, index: index, options: opts)
+                    : CleanupAnalyzer.analyze(root: result.root, index: index, options: opts)
+            }
             cleanupCost = Date().timeIntervalSince(start)
-            if self.result === result, !isPhone { cleanup = out }
+            if self.result === result { cleanup = out }
         }
+    }
+
+    /// Whether the cleanup page lists this item as "Safe to remove".
+    func isSafeToClean(_ path: String) -> Bool {
+        cleanup.contains { s in s.risk == .safe && s.items.contains { $0.path == path } }
     }
 
     private func fetchAppUsage() {

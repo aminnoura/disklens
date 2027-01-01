@@ -240,7 +240,8 @@ struct CleanupView: View {
             Divider()
             if suggestions.isEmpty {
                 ContentUnavailableView("No Suggestions", systemImage: "checkmark.seal",
-                                       description: Text("Nothing obvious to clean up in this scan. Scan your home folder or the whole disk to find more."))
+                                       description: Text(model.isPhone ? "Nothing obvious to clean up in this phone's storage."
+                                                         : "Nothing obvious to clean up in this scan. Scan your home folder or the whole disk to find more."))
                     .frame(maxHeight: .infinity)
             } else {
                 ScrollView {
@@ -305,7 +306,11 @@ struct CleanupView: View {
                             NodeIcon(node: n).frame(width: 16)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(n.name).lineLimit(1)
-                                InsightText(path: n.path)
+                                if !model.isPhone {
+                                    InsightText(path: n.path)
+                                } else if let app = PhoneApps.owner(ofPath: n.path) {
+                                    Text(app).font(.caption.weight(.medium))
+                                }
                                 Text(n.parentPath.replacingOccurrences(of: NSHomeDirectory(), with: "~")).font(.caption2).foregroundStyle(.tertiary)
                                     .lineLimit(1).truncationMode(.head)
                             }

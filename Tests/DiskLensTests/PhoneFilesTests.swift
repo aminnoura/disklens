@@ -137,4 +137,27 @@ final class PhoneFilesTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "uninstall --user 0 com.a.one\nuninstall --user 0 com.a.stuck\n")
         for id in ["", "-k", ".a", "a b", "a'b", "a;b", "a\nb", "é.a"] { XCTAssertFalse(PhoneApps.isValid(id: id), id) }
     }
+
+    func testDuplicates() throws {
+        for (n, t) in [("DCIM/a é.jpg", "same"), ("Mine/b's.jpg", "same"), ("Mine/c.jpg", "diff"), ("Mine/gone.jpg", "same"), ("Mine/locked.jpg", "same"),
+                       ("Mine/x1", "12345"), ("Mine/x2", "54321"), ("Mine/lonely", "123456")] { try put("phone/" + n, t) }
+        let root = FileNode(name: phone, isDirectory: true)
+        for d in ["DCIM", "Mine"] {
+            let dir = FileNode(name: d, isDirectory: true)
+            root.attach(dir)
+            for n in names("phone/" + d) {
+                let f = FileNode(name: n, isDirectory: false)
+                f.logicalSize = Int64(fm.contents(atPath: phone + "/" + d + "/" + n)!.count); f.size = 4096
+                dir.attach(f)
+            }
+        }
+        try fm.removeItem(atPath: phone + "/Mine/gone.jpg")
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: phone + "/Mine/locked.jpg")
+        let candidates = DuplicateFinder.candidates(in: ScanIndex(root: root).items, minSize: 1)
+        XCTAssertEqual(candidates.count, 7)
+        let groups = try DuplicateFinder.find(candidates, on: files, progress: { p, _ in XCTAssertTrue((0...1).contains(p)) }, isCancelled: { false })
+        XCTAssertEqual(groups.map { Set($0.files.map(\.name)) }, [["a é.jpg", "b's.jpg"]])
+        XCTAssertEqual(try DuplicateFinder.find(candidates, on: files, progress: { _, _ in }, isCancelled: { true }).count, 0)
+        XCTAssertEqual(try DuplicateFinder.find([], on: files, progress: { _, _ in }, isCancelled: { false }).count, 0)
+    }
 }

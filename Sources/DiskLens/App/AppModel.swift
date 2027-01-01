@@ -925,7 +925,12 @@ final class AppModel {
     // MARK: Duplicates
 
     func findDuplicates() {
-        guard let index, !dupRunning, !isPhone else { return }
+        guard let index, !dupRunning else { return }
+        let phone = phone(for: scanRoot)
+        if isPhone, phone == nil {
+            notice = "\(phoneName(scanRoot)) isn't connected. Connect it with a cable and unlock it."
+            return
+        }
         dupRunning = true
         dupProgress = 0
         dupStatus = "Comparing sizes…"
@@ -939,14 +944,28 @@ final class AppModel {
         let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "Finding duplicates")
         Task {
             defer { ProcessInfo.processInfo.endActivity(activity) }
-            let groups = await Task.detached(priority: .userInitiated) {
-                DuplicateFinder.find(candidates, progress: { p, name in
-                    guard box.shouldReport(p) else { return }
-                    Task { @MainActor in self.dupProgress = p; self.dupStatus = name }
-                }, isCancelled: { token.isCancelled })
-            }.value
-            duplicates = groups
-            dupRunning = false
+            let report: @Sendable (Double, String) -> Void = { p, name in
+                guard box.shouldReport(p) else { return }
+                Task { @MainActor in self.dupProgress = p; self.dupStatus = name }
+            }
+            if let phone {
+                let outcome = await Self.blocking { () -> Result<[DuplicateGroup], Error> in
+                    Result {
+                        guard let adb = ADB.find() else { throw PhoneError.toolMissing }
+                        return try DuplicateFinder.find(candidates, on: PhoneFiles(adb: adb, storage: phone), progress: report, isCancelled: { token.isCancelled })
+                    }
+                }
+                dupRunning = false
+                switch outcome {
+                case .success(let groups): duplicates = groups
+                case .failure(let error): notice = error.localizedDescription; return
+                }
+            } else {
+                duplicates = await Task.detached(priority: .userInitiated) {
+                    DuplicateFinder.find(candidates, progress: report, isCancelled: { token.isCancelled })
+                }.value
+                dupRunning = false
+            }
             settle() // drops files that were deleted meanwhile
             dupSearched = true
         }

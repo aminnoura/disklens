@@ -87,7 +87,9 @@ struct DuplicatesView: View {
         let selectedNodes = groups.flatMap(\.files).filter { selected.contains(ObjectIdentifier($0)) }
         VStack(spacing: 0) {
             PageHeader(title: "Duplicates", symbol: "doc.on.doc",
-                       subtitle: "Files with identical content, found by size, then a quick hash, then a full SHA-256 comparison. Copies that are APFS clones may not use extra space.")
+                       subtitle: model.isPhone
+                           ? "Files with identical content. The phone compares them itself with SHA-256, so nothing is copied to your Mac."
+                           : "Files with identical content, found by size, then a quick hash, then a full SHA-256 comparison. Copies that are APFS clones may not use extra space.")
             HStack(spacing: 12) {
                 Stepper("Minimum size: \(model.bytes(Int64(model.duplicateMinMB) * 1_000_000))", value: $model.duplicateMinMB, in: 1...100_000)
                     .disabled(model.dupRunning)
@@ -119,6 +121,10 @@ struct DuplicatesView: View {
                     Text("\(groups.count.formatted()) groups · \(model.bytes(wasted)) in extra copies").font(.headline)
                     Spacer()
                     Menu("Auto-Select") {
+                        if model.isPhone {
+                            Button("Copies in app folders, if there is one elsewhere") { selectAppCopies() }
+                            Divider()
+                        }
                         Button("All but the newest copy") { autoSelect(keepNewest: true) }
                         Button("All but the oldest copy") { autoSelect(keepNewest: false) }
                         Divider()
@@ -140,7 +146,7 @@ struct DuplicatesView: View {
                                     }
                                     Spacer()
                                     Text(f.modified.shortText).font(.caption).foregroundStyle(.secondary)
-                                    Button { FileActions.reveal([f.url]) } label: { Image(systemName: "folder") }.buttonStyle(.borderless).help("Reveal in Finder")
+                                    if !model.isPhone { Button { FileActions.reveal([f.url]) } label: { Image(systemName: "folder") }.buttonStyle(.borderless).help("Reveal in Finder") }
                                     Button { model.quickLook(f) } label: { Image(systemName: "eye") }.buttonStyle(.borderless).help("Quick Look")
                                 }
                                 .contextMenu { NodeMenu(nodes: [f]) }
@@ -176,6 +182,15 @@ struct DuplicatesView: View {
         selected = s
     }
 
+    /// Apps such as messengers keep their own copies of photos and videos. The ones elsewhere are kept.
+    private func selectAppCopies() {
+        guard let base = model.result?.root.path else { return }
+        selected = Set(model.duplicates.flatMap { g -> [FileNode] in
+            let inApps = g.files.filter { $0.path.hasPrefix(base + "/Android/") }
+            return inApps.count < g.files.count ? inApps : []
+        }.map(ObjectIdentifier.init))
+    }
+
     private func allCopiesSelected(_ groups: [DuplicateGroup]) -> Bool {
         groups.contains { g in g.files.allSatisfy { selected.contains(ObjectIdentifier($0)) } }
     }
@@ -195,7 +210,7 @@ struct SelectionBar: View {
             }
             Spacer()
             Text("\(nodes.count) selected · \(model.bytes(total))").monospacedDigit()
-            Button(role: .destructive) { model.requestTrash(nodes) } label: { Label("Move to Trash…", systemImage: "trash") }
+            Button(role: .destructive) { model.requestTrash(nodes) } label: { Label(model.isPhone ? "Delete from Phone…" : "Move to Trash…", systemImage: "trash") }
                 .disabled(nodes.isEmpty)
                 .tint(.red)
         }

@@ -216,6 +216,34 @@ public struct PhoneFiles: Sendable {
         }
     }
 
+    /// SHA-256 of the given files. Files that are gone or couldn't be read completely are left out.
+    /// `progress` gets the number of files done. Stopping returns what is known so far.
+    func hashes(of paths: [String], isStopped: @escaping Stop = { false }, progress: (Int) -> Void = { _ in }) throws -> [Data: String] {
+        var out: [Data: String] = [:]
+        var done = 0
+        for batch in Self.batches(paths) {
+            if isStopped() { break }
+            var data = Data()
+            let (_, errors) = try adb.stream(["-s", storage.serial, "shell", "-n", "-T",
+                                              "sha256sum " + batch.map(ADB.quote).joined(separator: " ") + "; echo END"], shouldStop: isStopped) { chunk in
+                data.append(chunk)
+                progress(done + min(batch.count, data.reduce(0) { $0 + ($1 == 10 ? 1 : 0) }))
+            }
+            done += batch.count
+            if isStopped() { break }
+            guard data.suffix(4) == Data("END\n".utf8) else { throw PhoneError.interrupted }
+            let wanted = Set(batch.map { Data($0.utf8) })
+            for line in data.split(separator: 10) where line.count > 66 && line.dropFirst(64).prefix(2) == Data("  ".utf8) {
+                let path = Data(line.dropFirst(66)), hash = String(decoding: line.prefix(64), as: UTF8.self)
+                // A hash of only part of a file could make different files look the same.
+                if wanted.contains(path), !errors.contains(String(decoding: path, as: UTF8.self)), hash != Self.emptyHash { out[path] = hash }
+            }
+        }
+        return out
+    }
+
+    private static let emptyHash = SHA256.hash(data: Data()).map { String(format: "%02x", $0) }.joined()
+
     static func hash(of file: URL) -> String? {
         guard let h = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? h.close() }

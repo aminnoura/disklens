@@ -222,4 +222,20 @@ final class AndroidTests: XCTestCase {
         if ProcessInfo.processInfo.environment["DISKLENS_NAMES"] != nil { for a in apps.filter({ !$0.isSystem }) { print("name: \(a.name) = \(a.id)\(a.isMeasured ? "" : " (not measured)")") } }
         XCTAssertTrue(apps.contains { !$0.isSystem && $0.total > 0 })
     }
+
+    /// Only reads.
+    func testRealPhoneDuplicates() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["DISKLENS_PHONE"] != nil)
+        let adb = try XCTUnwrap(ADB.find())
+        let phone = try XCTUnwrap(adb.connections()?.first(where: \.isReady))
+        let storage = try XCTUnwrap(adb.storages(of: phone.serial).first)
+        let r = try XCTUnwrap(AndroidScanner(adb: adb, storage: storage, threshold: 0).scanSync())
+        let candidates = DuplicateFinder.candidates(in: ScanIndex(root: r.root).items, minSize: 1_000_000)
+        let start = Date()
+        let groups = try DuplicateFinder.find(candidates, on: PhoneFiles(adb: adb, storage: storage), progress: { _, _ in }, isCancelled: { false })
+        print("duplicates: \(candidates.count) candidates, \(groups.count) groups, \(groups.reduce(0) { $0 + $1.wasted }) bytes extra, \(Date().timeIntervalSince(start)) s")
+        if let out = ProcessInfo.processInfo.environment["DISKLENS_GROUPS"] {
+            try groups.map { g in g.files.map { "\(g.fileSize)|\($0.path)" }.joined(separator: "\n") }.joined(separator: "\n\n").write(toFile: out, atomically: true, encoding: .utf8)
+        }
+    }
 }

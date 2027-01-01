@@ -75,12 +75,13 @@ struct ContentView: View {
             case .largestFiles: LargestFilesView()
             case .largestFolders: LargestFoldersView()
             case .oldLarge: OldLargeView()
-            case .duplicates, .cleanup:
+            case .duplicates: DuplicatesView()
+            case .cleanup:
                 if model.isPhone {
                     ContentUnavailableView("Not Available for Phones Yet", systemImage: "candybarphone",
-                                           description: Text("Duplicates and cleanup suggestions only work for disks and folders on this Mac."))
+                                           description: Text("Cleanup suggestions only work for disks and folders on this Mac."))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if model.sidebar == .cleanup { CleanupView() } else { DuplicatesView() }
+                } else { CleanupView() }
             case .emptyFolders: EmptyFoldersView()
             case .phoneApps: PhoneAppsView()
             }
@@ -129,8 +130,8 @@ struct SidebarView: View {
                         if total > 0 { Text(model.bytes(total)).font(.caption).monospacedDigit().foregroundStyle(.secondary) }
                     }
                     .tag(SidebarItem.cleanup)
-                    Label("Duplicates", systemImage: "doc.on.doc").tag(SidebarItem.duplicates)
                 }
+                Label("Duplicates", systemImage: "doc.on.doc").tag(SidebarItem.duplicates)
                 Label("Empty Folders", systemImage: "folder").tag(SidebarItem.emptyFolders)
             }
         }

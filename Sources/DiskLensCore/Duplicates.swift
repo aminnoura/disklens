@@ -63,6 +63,24 @@ public enum DuplicateFinder {
         return groups.sorted { $0.wasted > $1.wasted }
     }
 
+    /// The same for files on a phone, which compares their full contents itself. Blocks.
+    public static func find(_ candidates: [Candidate], on phone: PhoneFiles, progress: (Double, String) -> Void,
+                            isCancelled: @escaping @Sendable () -> Bool) throws -> [DuplicateGroup] {
+        let files = candidates.sorted { ($0.size, $0.path) > ($1.size, $1.path) }
+        // Large files take longer, so progress goes by bytes.
+        var before: [Int64] = [0]
+        for f in files { before.append(before.last! + f.size) }
+        let total = Double(max(1, before.last!))
+        let hashes = try phone.hashes(of: files.map(\.path), isStopped: isCancelled) { n in
+            progress(Double(before[min(n, files.count)]) / total, files[min(n, files.count - 1)].file.name)
+        }
+        progress(1, "")
+        return Dictionary(grouping: files.filter { hashes[Data($0.path.utf8)] != nil }) { "\($0.size) \(hashes[Data($0.path.utf8)]!)" }
+            .values.filter { $0.count > 1 }
+            .map { same in DuplicateGroup(fileSize: same[0].size, files: same.map(\.file).sorted { $0.modified > $1.modified }) }
+            .sorted { $0.wasted > $1.wasted }
+    }
+
     /// Hashes the first and last 64 KB. Returns nil unless every expected byte was read.
     static func quickHash(_ path: String, size: Int64) -> String? {
         guard let h = FileHandle(forReadingAtPath: path) else { return nil }

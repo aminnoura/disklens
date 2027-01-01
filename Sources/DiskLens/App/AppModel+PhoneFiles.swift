@@ -52,6 +52,12 @@ extension AppModel {
         guard let phone = phoneForChanges() else { return }
         let blocked = items.filter { PhoneFiles.isProtected($0.path, in: phone) }
         let allowed = FileActions.outermost(items.filter { !PhoneFiles.isProtected($0.path, in: phone) })
+        if phone.isIPhone {
+            guard !allowed.isEmpty else { notice = "Open this folder and choose what to delete in it."; return }
+            guard let all = iPhoneItemsToDelete(allowed, on: phone) else { return }
+            trashRequest = TrashRequest(items: all, permanentOnly: true, phone: phone, addedParts: all.count - allowed.count)
+            return
+        }
         if !blocked.isEmpty {
             notice = "These folders belong to Android and can't be removed. You can delete what's inside them.\n" + blocked.prefix(6).map(\.path).joined(separator: "\n")
         }
@@ -59,7 +65,7 @@ extension AppModel {
     }
 
     func askForName(_ kind: NamePrompt.Kind, at node: FileNode) {
-        guard isInTree(node), let phone = phoneForChanges() else { return }
+        guard !isIPhone, isInTree(node), let phone = phoneForChanges() else { return }
         if kind == .rename, PhoneFiles.isProtected(node.path, in: phone) {
             notice = "“\(node.name)” belongs to Android and can't be renamed."
             return
@@ -72,7 +78,8 @@ extension AppModel {
         let name = nameText
         namePrompt = nil
         if prompt.kind == .rename, name == (prompt.path as NSString).lastPathComponent { return }
-        runPhoneJob(prompt.kind == .rename ? "Renaming" : "Creating folder", on: prompt.phone) { files, _ in
+        runPhoneJob(prompt.kind == .rename ? "Renaming" : "Creating folder", on: prompt.phone) { store, _ in
+            let files = try Self.androidFiles(store)
             switch prompt.kind {
             case .rename: try files.rename(prompt.path, to: name)
             case .newFolder: try files.makeFolder(name, in: prompt.path)
@@ -110,6 +117,7 @@ extension AppModel {
             var outcomes: [PhoneFiles.Outcome] = []
             var copied = 0
             var before: Int64 = 0
+            var copies: [(path: String, copy: URL)] = []
             for (i, item) in paths.enumerated() {
                 let label = "\(i + 1) of \(paths.count): \((item.path as NSString).lastPathComponent)"
                 if job.token.isCancelled { outcomes.append(.init(path: item.path, error: "Stopped.")); continue }
@@ -127,12 +135,21 @@ extension AppModel {
                     }
                     meter.stop()
                     copied += 1
-                    if thenDelete {
+                    if thenDelete, files is IPhoneFiles {
+                        copies.append((item.path, copy))
+                    } else if thenDelete {
+                        let files = try Self.androidFiles(files)
                         Task { @MainActor in job.detail = "Comparing " + label }
                         outcomes.append(try files.deleteCopied(item.path, copy: copy, isStopped: { job.token.isCancelled }))
                     }
                 } catch { outcomes.append(.init(path: item.path, error: error.localizedDescription)) }
                 before += item.size
+            }
+            // Deleting one part of a photo can remove the others, so everything is copied first.
+            if thenDelete, let iPhone = files as? IPhoneFiles {
+                outcomes += iPhone.deleteCopied(copies, isStopped: { job.token.isCancelled }) { n in
+                    Task { @MainActor in job.detail = "Comparing and deleting"; job.fraction = Double(n) / Double(paths.count) }
+                }
             }
             return PhoneResult(outcomes: outcomes, message: "Copied \(copied) item\(copied == 1 ? "" : "s")"
                                + (thenDelete ? " and deleted \(outcomes.filter { $0.error == nil }.count) from the phone" : ""))
@@ -143,11 +160,12 @@ extension AppModel {
     }
 
     func copyToPhone(into node: FileNode) {
-        guard isInTree(node), node.isDirectory, let phone = phoneForChanges() else { return }
+        guard !isIPhone, isInTree(node), node.isDirectory, let phone = phoneForChanges() else { return }
         let folder = node.path
         let sources = FileActions.chooseItems(message: "Choose files or folders to copy to “\(node.parent == nil ? phone.name : node.name)”")
         guard !sources.isEmpty else { return }
-        runPhoneJob("Copying to phone", on: phone) { files, job in
+        runPhoneJob("Copying to phone", on: phone) { store, job in
+            let files = try Self.androidFiles(store)
             var outcomes: [PhoneFiles.Outcome] = []
             for (i, url) in sources.enumerated() {
                 Task { @MainActor in job.detail = "\(i + 1) of \(sources.count): \(url.lastPathComponent)" }
@@ -232,13 +250,20 @@ extension AppModel {
     func uninstall(_ request: UninstallRequest) {
         uninstallRequest = nil
         let apps = request.apps, serial = request.phone.serial
-        runPhoneJob("Uninstalling", on: request.phone) { files, job in
+        let isIPhone = request.phone.isIPhone
+        runPhoneJob("Uninstalling", on: request.phone, needsFiles: false) { _, job in
             var outcomes: [PhoneFiles.Outcome] = []
             for (i, app) in apps.enumerated() {
                 Task { @MainActor in job.fraction = Double(i) / Double(apps.count); job.detail = app.name }
                 if job.token.isCancelled { outcomes.append(.init(path: app.id, error: "Stopped.")); continue }
                 do {
-                    try PhoneApps.uninstall(app.id, adb: files.adb, serial: serial)
+                    if isIPhone {
+                        guard let tools = IPhoneTools.find() else { throw PhoneError.failed("The tool ideviceinstaller wasn't found.") }
+                        try tools.uninstall(app.id, serial: serial)
+                    } else {
+                        guard let adb = ADB.find() else { throw PhoneError.toolMissing }
+                        try PhoneApps.uninstall(app.id, adb: adb, serial: serial)
+                    }
                     outcomes.append(.init(path: app.id))
                 } catch { outcomes.append(.init(path: app.id, error: error.localizedDescription)) }
             }
@@ -259,25 +284,24 @@ extension AppModel {
         var url: URL?
     }
 
-    private func runPhoneJob(_ title: String, on phone: PhoneStorage, _ work: @escaping @Sendable (PhoneFiles, PhoneJob) throws -> String) {
+    private func runPhoneJob(_ title: String, on phone: PhoneStorage, _ work: @escaping @Sendable (PhoneStore, PhoneJob) throws -> String) {
         runPhoneJob(title, on: phone, changesPhone: true) { PhoneResult(message: try work($0, $1)) }
             finished: { [weak self] in self?.toast = Toast(text: $0.message) }
     }
 
-    private func runPhoneJob(_ title: String, on phone: PhoneStorage, changesPhone: Bool = true,
-                             _ work: @escaping @Sendable (PhoneFiles, PhoneJob) throws -> PhoneResult,
+    private func runPhoneJob(_ title: String, on phone: PhoneStorage, changesPhone: Bool = true, needsFiles: Bool = true,
+                             _ work: @escaping @Sendable (PhoneStore, PhoneJob) throws -> PhoneResult,
                              finished: @escaping @MainActor (PhoneResult) async -> Void) {
         guard phoneJob == nil else { toast = Toast(text: "Wait until the current phone task is finished, or stop it."); return }
+        let store: PhoneStore
+        do { store = needsFiles ? try phoneStore(phone) : NoFiles() } catch { notice = error.localizedDescription; return }
         let job = PhoneJob("\(title) – \(phone.name)")
         phoneJob = job
         let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: title)
         Task {
             defer { ProcessInfo.processInfo.endActivity(activity) }
             let outcome = await Self.blocking { () -> Result<PhoneResult, Error> in
-                Result {
-                    guard let adb = ADB.find() else { throw PhoneError.toolMissing }
-                    return try work(PhoneFiles(adb: adb, storage: phone), job)
-                }
+                Result { try work(store, job) }
             }
             phoneJob = nil
             switch outcome {
@@ -293,6 +317,17 @@ extension AppModel {
             }
             if changesPhone { rescanPhone(phone.root) }
         }
+    }
+
+    private nonisolated static func androidFiles(_ store: PhoneStore) throws -> PhoneFiles {
+        guard let files = store as? PhoneFiles else { throw PhoneError.failed("An iPhone doesn't allow this.") }
+        return files
+    }
+
+    /// For tasks that only concern apps.
+    private struct NoFiles: PhoneStore {
+        func copyToMac(_ path: String, into folder: URL, isStopped: @escaping PhoneFiles.Stop, started: (URL) -> Void) throws -> URL { throw PhoneError.interrupted }
+        func delete(_ paths: [String], emptyFolders: Set<String>, isStopped: @escaping PhoneFiles.Stop, progress: (Int) -> Void) -> [PhoneFiles.Outcome] { [] }
     }
 
     /// Reads the phone again after a change, once a scan that started before it is done.

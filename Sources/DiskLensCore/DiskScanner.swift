@@ -34,7 +34,7 @@ public final class ScanProgress: @unchecked Sendable {
     }
 
     /// For lists that cover several folders at once.
-    func record(files: Int, folders: Int, bytes: Int64, path: String) {
+    public func record(files: Int, folders: Int, bytes: Int64, path: String) {
         lock.lock()
         snap.files += files; snap.dirs += folders; snap.bytes += bytes; snap.currentPath = path
         lock.unlock()

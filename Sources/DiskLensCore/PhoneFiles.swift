@@ -259,7 +259,7 @@ public struct PhoneFiles: Sendable {
         return sha.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func flush(_ url: URL) {
+    static func flush(_ url: URL) {
         let fd = open(url.path, O_RDONLY)
         guard fd >= 0 else { return }
         _ = fcntl(fd, F_FULLFSYNC)

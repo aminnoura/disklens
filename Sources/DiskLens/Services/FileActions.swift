@@ -24,6 +24,8 @@ struct TrashRequest: Identifiable {
     var permanentOnly = false
     /// Set when the items are on a phone, which has no Trash.
     var phone: PhoneStorage?
+    /// Files that weren't chosen, but belong to a photo that was.
+    var addedParts = 0
     var total: Int64 { items.reduce(0) { $0 + $1.size } }
     var isIncomplete: Bool { items.contains(where: \.isIncomplete) }
 }

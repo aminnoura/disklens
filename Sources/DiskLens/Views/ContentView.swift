@@ -124,8 +124,11 @@ struct SidebarView: View {
                     if total > 0 { Text(model.bytes(total)).font(.caption).monospacedDigit().foregroundStyle(.secondary) }
                 }
                 .tag(SidebarItem.cleanup)
-                Label("Duplicates", systemImage: "doc.on.doc").tag(SidebarItem.duplicates)
-                Label("Empty Folders", systemImage: "folder").tag(SidebarItem.emptyFolders)
+                // An iPhone can't compare files, and shows no empty folders.
+                if !model.isIPhone {
+                    Label("Duplicates", systemImage: "doc.on.doc").tag(SidebarItem.duplicates)
+                    Label("Empty Folders", systemImage: "folder").tag(SidebarItem.emptyFolders)
+                }
             }
         }
         .listStyle(.sidebar)
@@ -165,10 +168,10 @@ struct MainToolbar: ToolbarContent {
                         }
                     }
                 }
-                Section("Android Phones") {
+                Section("Phones") {
                     ForEach(model.phones) { p in
                         Button { model.open(p.root) } label: {
-                            Label("\(p.name) — \(model.bytes(p.available)) free of \(model.bytes(p.total))", systemImage: p.isMain ? "candybarphone" : "sdcard")
+                            Label(p.total > 0 ? "\(p.name) — \(model.bytes(p.available)) free of \(model.bytes(p.total))" : "\(p.name) — photos and videos", systemImage: p.isMain ? "candybarphone" : "sdcard")
                         }
                     }
                     if model.phoneConnections.contains(where: { $0.state == "unauthorized" }) {
@@ -446,6 +449,10 @@ struct TrashConfirmSheet: View {
             if let phone = request.phone, request.items.contains(where: { $0.path.hasPrefix(phone.path + "/Android/") && !model.isSafeToClean($0.path) }) {
                 Label("Some of these items belong to apps, which may lose downloads or other data.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(.orange)
+            }
+            if request.addedParts > 0 {
+                Label("\(request.addedParts) related file\(request.addedParts == 1 ? " was" : "s were") added, such as edits or the video of a Live Photo, because an iPhone deletes them together with the photo.", systemImage: "link")
+                    .font(.callout)
             }
             Text(request.phone != nil
                  ? "Phones have no Trash that DiskLens can use, so deleting can't be undone. To keep the files, copy them to your Mac first: DiskLens then deletes only the files whose copies match."

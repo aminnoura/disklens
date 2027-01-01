@@ -240,7 +240,7 @@ struct CleanupView: View {
             Divider()
             if suggestions.isEmpty {
                 ContentUnavailableView("No Suggestions", systemImage: "checkmark.seal",
-                                       description: Text(model.isPhone ? "Nothing obvious to clean up in this phone's storage."
+                                       description: Text(model.isPhone ? "Nothing obvious to clean up on this \(model.phoneWord)."
                                                          : "Nothing obvious to clean up in this scan. Scan your home folder or the whole disk to find more."))
                     .frame(maxHeight: .infinity)
             } else {

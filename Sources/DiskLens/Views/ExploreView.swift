@@ -61,7 +61,7 @@ struct ExploreView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
-            if model.isPhone {
+            if model.isPhone && !model.isIPhone {
                 Menu {
                     Button("Copy Files from Mac Here…") { model.copyToPhone(into: node) }
                     Button("New Folder…") { model.askForName(.newFolder, at: node) }

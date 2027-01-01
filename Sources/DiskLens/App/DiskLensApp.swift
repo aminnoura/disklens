@@ -60,7 +60,7 @@ struct AppCommands: Commands {
                 .keyboardShortcut(.delete, modifiers: .command)
             if model.isPhone {
                 Button("Copy Selection to Mac…") { model.copyFromPhone(model.currentSelection) }
-                Button("Rename Selection…") { if let n = model.currentSelection.first { model.askForName(.rename, at: n) } }
+                if !model.isIPhone { Button("Rename Selection…") { if let n = model.currentSelection.first { model.askForName(.rename, at: n) } } }
             }
             Button("Undo Last Move to Trash") { model.undoTrash() }
                 .keyboardShortcut("z", modifiers: [.command, .option])
@@ -76,7 +76,7 @@ struct AppCommands: Commands {
             Button("Explore") { model.sidebar = .explore }.keyboardShortcut("2")
             Button("Largest Files") { model.sidebar = .largestFiles }.keyboardShortcut("3")
             Button("Cleanup Suggestions") { model.sidebar = .cleanup }.keyboardShortcut("4")
-            Button("Duplicates") { model.sidebar = .duplicates }.keyboardShortcut("5")
+            Button("Duplicates") { model.sidebar = .duplicates }.keyboardShortcut("5").disabled(model.isIPhone)
             Divider()
             Picker("Explore As", selection: Binding(get: { model.exploreMode }, set: { model.exploreMode = $0 })) {
                 ForEach(ExploreMode.allCases) { Text($0.rawValue).tag($0) }

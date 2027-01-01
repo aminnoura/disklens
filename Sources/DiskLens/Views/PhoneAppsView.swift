@@ -13,7 +13,8 @@ struct PhoneAppsView: View {
         let rows = computeRows()
         VStack(spacing: 0) {
             PageHeader(title: "Apps", symbol: "app.badge",
-                       subtitle: "Sizes come from Android, which measures them about once a day. Data includes the cache and what apps keep in Android/data, which also counts as files in the scan.")
+                       subtitle: model.isIPhone ? "Sizes come from the iPhone. Data is what each app stored, such as downloads and chats."
+                           : "Sizes come from Android, which measures them about once a day. Data includes the cache and what apps keep in Android/data, which also counts as files in the scan.")
             HStack(spacing: 12) {
                 Toggle("Include system apps", isOn: $includeSystem)
                 Spacer()
@@ -57,7 +58,7 @@ struct PhoneAppsView: View {
             TableColumn("Total", value: \.total) { a in size(a, a.total).fontWeight(.medium) }.width(min: 70, ideal: 90)
             TableColumn("App", value: \.appSize) { a in size(a, a.appSize).foregroundStyle(.secondary) }.width(min: 70, ideal: 90)
             TableColumn("Data", value: \.dataSize) { a in size(a, a.dataSize).foregroundStyle(.secondary) }.width(min: 70, ideal: 90)
-            TableColumn("Cache in Data", value: \.cacheSize) { a in size(a, a.cacheSize).foregroundStyle(.secondary) }.width(min: 70, ideal: 90)
+            TableColumn("Cache in Data", value: \.cacheSize) { a in size(a, a.cacheSize, isKnown: !model.isIPhone).foregroundStyle(.secondary) }.width(min: 70, ideal: 90)
             TableColumn("Package", value: \.id) { a in
                 Text(a.id).font(.callout.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
             }
@@ -66,7 +67,7 @@ struct PhoneAppsView: View {
         .tableStyle(.inset(alternatesRowBackgrounds: true))
         .contextMenu(forSelectionType: PhoneApp.ID.self) { ids in
             let apps = rows.filter { ids.contains($0.id) }
-            Button("Copy Package Name") {
+            Button(model.isIPhone ? "Copy Identifier" : "Copy Package Name") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(apps.map(\.id).joined(separator: "\n"), forType: .string)
             }
@@ -75,9 +76,9 @@ struct PhoneAppsView: View {
         }
     }
 
-    private func size(_ app: PhoneApp, _ bytes: Int64) -> some View {
-        Text(app.isMeasured ? model.bytes(bytes) : "—").monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
-            .help(app.isMeasured ? ByteFormat.exact(bytes) : "Installed since Android last measured its apps")
+    private func size(_ app: PhoneApp, _ bytes: Int64, isKnown: Bool = true) -> some View {
+        Text(app.isMeasured && isKnown ? model.bytes(bytes) : "—").monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
+            .help(!isKnown ? "An iPhone doesn't tell" : app.isMeasured ? ByteFormat.exact(bytes) : "Not measured yet")
     }
 
     private func statusBar(_ rows: [PhoneApp]) -> some View {
@@ -134,8 +135,10 @@ struct UninstallSheet: View {
             .frame(minHeight: 120, maxHeight: 320)
             Label("This also deletes what the app\(n == 1 ? "" : "s") stored on the phone, such as chats, downloads and sign-ins. It can't be undone.", systemImage: "exclamationmark.triangle.fill")
                 .font(.callout).foregroundStyle(.orange)
-            Text("Some names are guesses, so check the package name below each one.")
-                .font(.callout).foregroundStyle(.secondary)
+            if !request.phone.isIPhone {
+                Text("Some names are guesses, so check the package name below each one.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { model.uninstallRequest = nil }.keyboardShortcut(.cancelAction)

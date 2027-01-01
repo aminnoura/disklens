@@ -122,7 +122,14 @@ final class AppModel {
 
     // MARK: Phones
 
-    var phones: [PhoneStorage] = []
+    var phones: [PhoneStorage] { androidPhones + iPhones }
+    var androidPhones: [PhoneStorage] = []
+    var iPhones: [PhoneStorage] = []
+    @ObservationIgnored let iPhoneWatcher = IPhoneWatcher()
+    /// What the last scan of each connected iPhone found.
+    @ObservationIgnored var photoLibraries: [String: PhotoLibrary] = [:]
+    /// Only set in tests.
+    @ObservationIgnored var standInIPhone: PhotoDevice?
     var phoneConnections: [PhoneConnection] = []
     var hasADB = false
     @ObservationIgnored var isLookingForPhones = false
@@ -219,6 +226,7 @@ final class AppModel {
         PhonePreviews.removeLeftovers()
         watchDisks()
         watchPhones()
+        watchIPhones()
         refreshVolumes()
         hasFullDiskAccess = Permissions.hasFullDiskAccess()
         applyAppearance()
@@ -460,6 +468,7 @@ final class AppModel {
         fromCache = cached
         scanRoot = r.rootPath
         if !isPhone, sidebar == .phoneApps { sidebar = .overview }
+        if isIPhone, sidebar == .duplicates || sidebar == .emptyFolders { sidebar = .overview }
         volume = volumeInfo(for: r.rootPath)
         duplicates = []
         dupSearched = false
@@ -708,9 +717,10 @@ final class AppModel {
             guard let result, let index else { return }
             let opts = CleanupAnalyzer.Options(downloadsDays: downloadsDays, excluded: excludedPaths)
             let start = Date()
-            let isPhone = isPhone
+            let isPhone = isPhone, isIPhone = isIPhone
             let out = await readTree {
-                isPhone ? CleanupAnalyzer.analyzePhone(root: result.root, index: index, options: opts)
+                isIPhone ? CleanupAnalyzer.analyzeIPhone(index: index, options: opts)
+                    : isPhone ? CleanupAnalyzer.analyzePhone(root: result.root, index: index, options: opts)
                     : CleanupAnalyzer.analyze(root: result.root, index: index, options: opts)
             }
             cleanupCost = Date().timeIntervalSince(start)
@@ -934,7 +944,7 @@ final class AppModel {
     // MARK: Duplicates
 
     func findDuplicates() {
-        guard let index, !dupRunning else { return }
+        guard let index, !dupRunning, !isIPhone else { return }
         let phone = phone(for: scanRoot)
         if isPhone, phone == nil {
             notice = "\(phoneName(scanRoot)) isn't connected. Connect it with a cable and unlock it."

@@ -58,7 +58,8 @@ struct OverviewView: View {
         var rest = max(0, v.used - scanned)
         if model.isPhone {
             out.append(CapacitySegment(id: "unaccounted", title: "Apps, app data and system", bytes: rest, color: Palette.unaccounted,
-                                       note: "Android doesn't let other programs list the files inside apps. Apps in the sidebar shows how much each one uses. This also covers Secure Folder and other users of the phone."))
+                                       note: model.isIPhone ? "An iPhone only shows its photos and videos to other programs. Apps in the sidebar shows how much each app uses."
+                                           : "Android doesn't let other programs list the files inside apps. Apps in the sidebar shows how much each one uses. This also covers Secure Folder and other users of the phone."))
         } else if model.scanIsWholeVolume {
             // Volumes that share the disk but aren't part of the scan (Preboot, Recovery, VM swap…), measured by diskutil.
             let others = model.containerVolumes.filter { !$0.isScanned }
@@ -300,7 +301,7 @@ struct OverviewView: View {
             StatTile(title: "Scan time", value: Duration.seconds(result.duration).formatted(.units(allowed: [.minutes, .seconds], width: .abbreviated)),
                      detail: result.date.formatted(date: .abbreviated, time: .shortened), symbol: "timer")
             StatTile(title: "Unreadable folders", value: result.stats.inaccessibleCount.formatted(),
-                     detail: model.isPhone ? "Protected by Android" : model.hasFullDiskAccess ? "Protected by macOS" : "Grant Full Disk Access", symbol: "lock")
+                     detail: model.isPhone ? "Protected by \(model.isIPhone ? "iOS" : "Android")" : model.hasFullDiskAccess ? "Protected by macOS" : "Grant Full Disk Access", symbol: "lock")
         }
     }
 

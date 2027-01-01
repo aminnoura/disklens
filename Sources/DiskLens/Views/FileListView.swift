@@ -35,7 +35,7 @@ struct NodeMenu: View {
             if model.isPhone {
                 if nodes.count == 1 { Divider() }
                 Button("Copy to Mac…") { model.copyFromPhone(nodes) }
-                if nodes.count == 1 {
+                if nodes.count == 1 && !model.isIPhone {
                     if n.isDirectory {
                         Button("Copy Files from Mac Here…") { model.copyToPhone(into: n) }
                         Button("New Folder Inside…") { model.askForName(.newFolder, at: n) }

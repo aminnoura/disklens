@@ -11,17 +11,30 @@ public struct PhoneStorage: Identifiable, Hashable, Sendable {
     public let total: Int64
     public let available: Int64
 
-    private static let scheme = "android@"
+    public var isIPhone = false
+
+    private static let scheme = "android@", iPhoneScheme = "iphone@"
+
+    init(serial: String, name: String, androidVersion: String, path: String, total: Int64, available: Int64) {
+        self.serial = serial; self.name = name; self.androidVersion = androidVersion; self.path = path; self.total = total; self.available = available
+    }
+
+    /// An iPhone's photos and videos. `total` is 0 if its capacity is unknown.
+    public init(iPhone serial: String, name: String, total: Int64 = 0, available: Int64 = 0) {
+        self.init(serial: serial, name: name, androidVersion: "", path: PhotoLibrary.rootPath, total: total, available: available)
+        isIPhone = true
+    }
 
     public var id: String { root }
     /// Identifies a scan of this storage. Never a valid path on the Mac, which always starts with "/".
-    public var root: String { Self.scheme + serial + path }
-    public var isMain: Bool { path == "/sdcard" }
+    public var root: String { (isIPhone ? Self.iPhoneScheme : Self.scheme) + serial + path }
+    public var isMain: Bool { path == "/sdcard" || isIPhone }
 
-    public static func isPhone(root: String) -> Bool { root.hasPrefix(scheme) }
+    public static func isPhone(root: String) -> Bool { root.hasPrefix(scheme) || isIPhone(root: root) }
+    public static func isIPhone(root: String) -> Bool { root.hasPrefix(iPhoneScheme) }
 
     public var volume: VolumeInfo {
-        VolumeInfo(name: name, path: root, total: total, available: available, format: "Android \(androidVersion)")
+        VolumeInfo(name: name, path: root, total: total, available: available, format: isIPhone ? "iPhone" : "Android \(androidVersion)")
     }
 }
 

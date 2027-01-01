@@ -21,6 +21,7 @@ Requires macOS 14 or later, on Apple Silicon or Intel. Releases are signed and n
 - **Cleanup suggestions** for caches, build folders, old downloads, simulators and more, each labelled by risk
 - **Empty folders**
 - **Android phones**: see what uses space on a connected phone, and copy, rename or delete files on it
+- **iPhones and iPads** (new, not yet tried with a real device): see which photos and videos use space, copy them to your Mac and delete them
 - Export of file lists to CSV
 
 **Treemap:** every file and folder drawn by size
@@ -62,9 +63,19 @@ DiskLens can show what uses space in a phone's shared storage and on its SD card
 - Duplicates are compared on the phone itself.
 - Cleanup suggestions cover app caches in shared storage, thumbnails, the phone's trash, old downloads, app installers and large files in chat apps. Chat backups are never suggested.
 
+## iPhones and iPads
+
+Connect the iPhone with a cable, unlock it and tap **Trust**. Then choose it in the disk menu. DiskLens can list its photos and videos by size, preview them, copy the originals to your Mac and delete them.
+
+- This is new and has only been tested with a simulated iPhone. Keep a backup of anything important.
+- Apple only gives other programs access to photos and videos, so chats, caches and files inside apps can't be shown or removed.
+- If the iPhone uses iCloud Photos, it usually doesn't let other devices delete photos. Those whose originals are only in iCloud may be missing from the list.
+- Deleting can't be undone. The parts of a photo, such as its edit or the video of a Live Photo, are deleted together. **Copy to Mac, Then Delete** compares every byte with the original first.
+- App sizes, uninstalling and the iPhone's free space need the free tool `ideviceinstaller`, which isn't made by Apple. Install it with `brew install ideviceinstaller`.
+
 ## Privacy
 
-DiskLens makes no network connections itself. If Android's `adb` tool is installed, DiskLens uses it to look for phones, and `adb` runs its own background service on your Mac. Scan results are saved only on your Mac, in `~/Library/Application Support/DiskLens`.
+DiskLens makes no network connections itself. If Android's `adb` tool is installed, DiskLens uses it to look for phones, and `adb` runs its own background service on your Mac. iPhones are reached through macOS itself and, if installed, `ideviceinstaller` and its companion tools. Scan results are saved only on your Mac, in `~/Library/Application Support/DiskLens`.
 
 ## Deleting files
 

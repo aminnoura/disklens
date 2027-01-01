@@ -1,7 +1,7 @@
 import SwiftUI
 import DiskLensCore
 
-/// Android phones, connected through Google's adb tool. Changing files is in AppModel+PhoneFiles.
+/// Android phones, connected through Google's adb tool, and what they share with iPhones. Changing files is in AppModel+PhoneFiles.
 extension AppModel {
     /// The results on screen are from a phone, so nothing that works on Mac files applies to them.
     var isPhone: Bool { PhoneStorage.isPhone(root: scanRoot) }
@@ -9,12 +9,12 @@ extension AppModel {
     func phone(for root: String) -> PhoneStorage? { phones.first { $0.root == root } }
 
     func volumeInfo(for root: String) -> VolumeInfo? {
-        PhoneStorage.isPhone(root: root) ? phone(for: root)?.volume : VolumeInfo.containing(root)
+        PhoneStorage.isPhone(root: root) ? phone(for: root).flatMap { $0.total > 0 ? $0.volume : nil } : VolumeInfo.containing(root)
     }
 
     /// Phones can be gone when their saved scan is still on screen, so names are remembered.
     func phoneName(_ root: String) -> String {
-        phone(for: root)?.name ?? (UserDefaults.standard.dictionary(forKey: "phoneNames")?[root] as? String) ?? "Android phone"
+        phone(for: root)?.name ?? (UserDefaults.standard.dictionary(forKey: "phoneNames")?[root] as? String) ?? (PhoneStorage.isIPhone(root: root) ? "iPhone" : "Android phone")
     }
 
     /// Looks for phones while the app is in front, which takes a few milliseconds each time.
@@ -46,23 +46,27 @@ extension AppModel {
         // A phone that is ready but gave no answer is asked again next time.
         let answered = Set(storages.map(\.serial))
         phoneConnections = found.connections.filter { !$0.isReady || answered.contains($0.serial) }
-        guard storages != phones else { return }
-        phones = storages
-        var names = UserDefaults.standard.dictionary(forKey: "phoneNames") ?? [:]
-        for s in storages { names[s.root] = s.name }
-        UserDefaults.standard.set(names, forKey: "phoneNames")
+        guard storages != androidPhones else { return }
+        androidPhones = storages
+        rememberPhoneNames()
         if isPhone { volume = volumeInfo(for: scanRoot) }
+    }
+
+    func rememberPhoneNames() {
+        var names = UserDefaults.standard.dictionary(forKey: "phoneNames") ?? [:]
+        for s in phones { names[s.root] = s.name }
+        UserDefaults.standard.set(names, forKey: "phoneNames")
     }
 
     func scanPhone(_ job: ScanJob) async {
         let before = result
-        await refreshPhones(force: true) // for the current free space
+        if !PhoneStorage.isIPhone(root: job.root) { await refreshPhones(force: true) } // for the current free space
         guard let storage = phone(for: job.root) else {
             scanJob = nil
-            notice = "\(phoneName(job.root)) isn't connected. Connect it with a cable, unlock it, and check that USB debugging is on."
+            notice = "\(phoneName(job.root)) isn't connected. Connect it with a cable, unlock it, and " + (PhoneStorage.isIPhone(root: job.root) ? "tap Trust if it asks." : "check that USB debugging is on.")
             return
         }
-        let outcome = await Self.blocking { () -> Result<(ScanResult, ScanIndex)?, Error> in
+        let outcome = storage.isIPhone ? await scanIPhone(storage, progress: job.progress) : await Self.blocking { () -> Result<(ScanResult, ScanIndex)?, Error> in
             Result {
                 guard let adb = ADB.find() else { throw PhoneError.toolMissing }
                 // Phones hold few enough files to list them all, so small ones can be managed too.
@@ -98,6 +102,12 @@ extension AppModel {
         isLoadingPhoneApps = true
         let outcome = await Self.blocking { () -> Result<[PhoneApp], Error> in
             Result {
+                if phone.isIPhone {
+                    guard let tools = IPhoneTools.find() else {
+                        throw PhoneError.failed("The sizes of an iPhone's apps need the free tool ideviceinstaller, which isn't made by Apple. Install it with “brew install ideviceinstaller”, then choose Refresh.")
+                    }
+                    return try tools.apps(of: phone.serial)
+                }
                 guard let adb = ADB.find() else { throw PhoneError.toolMissing }
                 return try PhoneApps.load(adb: adb, serial: phone.serial)
             }
@@ -118,6 +128,8 @@ extension AppModel {
         1. Install Google's Android Platform Tools (adb) on this Mac\(hasADB ? ", which is done" : ", for example with “brew install android-platform-tools”").
         2. On the phone, open Settings › About phone and tap the build number seven times. Then turn on USB debugging in Developer options.
         3. Connect the phone with a cable, unlock it and allow USB debugging for this Mac.
+
+        To see the photos and videos on an iPhone or iPad, connect it with a cable, unlock it and tap Trust.
 
         The phone then appears in the disk menu. Nothing on it changes unless you ask for it.
         """

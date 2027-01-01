@@ -48,7 +48,7 @@ To read everything again, choose **File → Full Rescan** (⇧⌘R).
 
 ## Android phones
 
-DiskLens can show what uses space in a phone's shared storage and on its SD card. You can also copy files in both directions, rename them, add folders and delete.
+DiskLens can show what uses space in a phone's shared storage and on its SD card. You can also copy files in both directions, rename them, add folders and delete. Quick Look and opening a file use a temporary copy on your Mac, which is removed when DiskLens quits.
 
 1. Install Google's Android Platform Tools, for example with `brew install android-platform-tools`.
 2. On the phone, turn on **USB debugging** in Developer options.

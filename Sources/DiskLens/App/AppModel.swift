@@ -210,6 +210,7 @@ final class AppModel {
     // MARK: Lifecycle
 
     func onLaunch() {
+        PhonePreviews.removeLeftovers()
         watchDisks()
         watchPhones()
         refreshVolumes()
@@ -953,11 +954,21 @@ final class AppModel {
     }
 
     func quickLook(_ node: FileNode?) {
-        quickLookURL = isPhone ? nil : node?.url
+        if isPhone, let node {
+            previewPhoneFile(node) { [weak self] in self?.quickLookURL = $0 }
+            return
+        }
+        quickLookURL = node?.url
     }
 
     func openFile(_ node: FileNode) {
-        guard !isPhone else { toast = Toast(text: "Files on a phone can't be opened from here yet"); return }
+        if isPhone {
+            previewPhoneFile(node) { [weak self] in
+                FileActions.open($0)
+                self?.toast = Toast(text: "Opened a copy. Changes to it aren't saved on the phone.")
+            }
+            return
+        }
         FileActions.open(node.url)
     }
 }

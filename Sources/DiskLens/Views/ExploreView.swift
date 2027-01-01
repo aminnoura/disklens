@@ -172,6 +172,9 @@ struct InfoCard: View {
                     .textSelection(.enabled)
                 HStack {
                     if model.isPhone {
+                        if !n.isDirectory {
+                            Button { model.quickLook(n) } label: { Image(systemName: "eye") }.help("Quick Look")
+                        }
                         Button { model.copyFromPhone([n]) } label: { Image(systemName: "square.and.arrow.down") }.help("Copy to Mac")
                     } else {
                         Button { FileActions.reveal([n.url]) } label: { Image(systemName: "folder") }.help("Reveal in Finder")

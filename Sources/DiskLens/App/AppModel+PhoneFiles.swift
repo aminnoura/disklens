@@ -154,6 +154,41 @@ extension AppModel {
         } finished: { [weak self] in self?.toast = Toast(text: $0.message) }
     }
 
+    // MARK: Looking at files
+
+    /// Copies a file to a temporary place on the Mac, unless that was done before, and hands it over.
+    func previewPhoneFile(_ node: FileNode, then show: @escaping @MainActor (URL) -> Void) {
+        guard isInTree(node), !node.isDirectory else { return }
+        let key = PhonePreviews.key(root: scanRoot, node: node)
+        if let url = PhonePreviews.existing(key) { show(url); return }
+        guard let phone = phoneForChanges() else { return }
+        let path = node.path, size = node.logicalSize
+        let folder: URL
+        do { folder = try PhonePreviews.makeFolder(for: size) } catch { notice = error.localizedDescription; return }
+        if let v = VolumeInfo(url: folder), v.total > 0, max(v.available, v.availableImportant) < size + 1_000_000_000 {
+            notice = "There isn't enough space on \(v.name) to copy this file for a preview."
+            return
+        }
+        let name = node.name
+        runPhoneJob("Getting preview", on: phone, changesPhone: false) { files, job in
+            let meter = CopyMeter()
+            defer { meter.stop() }
+            let url = try files.copyToMac(path, into: folder, isStopped: { job.token.isCancelled }) { part in
+                meter.start(part) { now in
+                    Task { @MainActor in
+                        job.detail = name
+                        if size > 0 { job.fraction = min(1, Double(now) / Double(size)) }
+                    }
+                }
+            }
+            return PhoneResult(url: url)
+        } finished: { r in
+            guard let url = r.url else { return }
+            PhonePreviews.add(key, url: url, size: size)
+            show(url)
+        }
+    }
+
     // MARK: Deleting
 
     func deleteFromPhone(_ request: TrashRequest) {
@@ -182,6 +217,7 @@ extension AppModel {
     struct PhoneResult: Sendable {
         var outcomes: [PhoneFiles.Outcome] = []
         var message = ""
+        var url: URL?
     }
 
     private func runPhoneJob(_ title: String, on phone: PhoneStorage, _ work: @escaping @Sendable (PhoneFiles, PhoneJob) throws -> String) {
@@ -213,6 +249,7 @@ extension AppModel {
                     notice = "\(plural(failed.count)) couldn't be finished:\n" + failed.prefix(6).map { "\(($0.path as NSString).lastPathComponent): \($0.error ?? "")" }.joined(separator: "\n")
                         + (failed.count > 6 ? "\n…" : "")
                 }
+            case .failure where job.token.isCancelled: toast = Toast(text: "Stopped.")
             case .failure(let error): notice = error.localizedDescription
             }
             if changesPhone { rescanPhone(phone.root) }

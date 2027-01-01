@@ -18,6 +18,10 @@ struct NodeMenu: View {
                 }
                 Button("Quick Look") { model.quickLook(n) }
             }
+            if nodes.count == 1 && model.isPhone && !n.isDirectory {
+                Button("Open a Copy") { model.openFile(n) }
+                Button("Quick Look") { model.quickLook(n) }
+            }
             if !model.isPhone { Button("Reveal in Finder") { FileActions.reveal(nodes.map(\.url)) } }
             Button(nodes.count == 1 ? "Copy Path" : "Copy \(nodes.count) Paths") { FileActions.copyPaths(nodes.map(\.url)) }
             Divider()
@@ -213,6 +217,7 @@ struct FileListView: View {
                 Text("\(sel.count) selected · \(model.bytes(selSize))").monospacedDigit()
             }
             if !sel.isEmpty && model.isPhone {
+                Button { model.quickLook(sel.first) } label: { Label("Quick Look", systemImage: "eye") }
                 Button { model.copyFromPhone(sel) } label: { Label("Copy to Mac…", systemImage: "square.and.arrow.down") }
                 Button(role: .destructive) { model.requestTrash(sel) } label: { Label("Delete…", systemImage: "trash") }
                     .tint(.red)
